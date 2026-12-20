@@ -586,7 +586,7 @@
     code: "",
     clientId: "pc_" + Math.random().toString(36).slice(2, 10),
     name: localStorage.getItem("bitu_jam_name") || "Encore",
-    serverUrl: localStorage.getItem("bitu_jam_server") || location.origin,
+    serverUrl: localStorage.getItem("bitu_jam_server") || "https://bituplayer-ytmusic.onrender.com",
     isHost: false,
     hostOnly: false,
     participants: [],
@@ -595,7 +595,7 @@
   };
 
   function jamHttpBase() {
-    let base = (jam.serverUrl || location.origin).trim().replace(/\/+$/, "");
+    let base = (jam.serverUrl || "https://bituplayer-ytmusic.onrender.com").trim().replace(/\/+$/, "");
     if (!/^https?:\/\//i.test(base)) base = "https://" + base;
     return base;
   }
@@ -683,7 +683,7 @@
 
   async function startJamRoom(name, serverUrl, hostOnly) {
     jam.name = (name || "Host").trim();
-    jam.serverUrl = (serverUrl || location.origin).trim();
+    jam.serverUrl = (serverUrl || "https://bituplayer-ytmusic.onrender.com").trim();
     localStorage.setItem("bitu_jam_name", jam.name);
     localStorage.setItem("bitu_jam_server", jam.serverUrl);
     try {
@@ -825,7 +825,7 @@
       });
       $("btn-jam-join").addEventListener("click", () => {
         jam.name = ($("jam-name-in").value || "Listener").trim();
-        jam.serverUrl = ($("jam-server-in").value || location.origin).trim();
+        jam.serverUrl = ($("jam-server-in").value || "https://bituplayer-ytmusic.onrender.com").trim();
         localStorage.setItem("bitu_jam_name", jam.name);
         localStorage.setItem("bitu_jam_server", jam.serverUrl);
         connectJamSocket($("jam-code-in").value);

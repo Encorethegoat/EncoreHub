@@ -17,7 +17,7 @@
       code: "",
       clientId: "mob_" + Math.random().toString(36).slice(2, 10),
       name: localStorage.getItem("bitu_jam_name") || "Encore",
-      serverUrl: localStorage.getItem("bitu_jam_server") || location.origin,
+      serverUrl: localStorage.getItem("bitu_jam_server") || "https://bituplayer-ytmusic.onrender.com",
       isHost: false,
       hostOnly: false,
       participants: [],
@@ -344,7 +344,7 @@
 
   // ---------------- Internet-Ready Jamming ----------------
   function jamHttpBase() {
-    let b = (st.jam.serverUrl || location.origin).trim().replace(/\/+$/, "");
+    let b = (st.jam.serverUrl || "https://bituplayer-ytmusic.onrender.com").trim().replace(/\/+$/, "");
     if (!/^https?:\/\//i.test(b)) b = "https://" + b;
     return b;
   }
@@ -454,7 +454,7 @@
       `;
       $("mj-create").onclick = async () => {
         st.jam.name = ($("mj-name").value || "Host").trim();
-        st.jam.serverUrl = ($("mj-srv").value || location.origin).trim();
+        st.jam.serverUrl = ($("mj-srv").value || "https://bituplayer-ytmusic.onrender.com").trim();
         localStorage.setItem("bitu_jam_name", st.jam.name);
         localStorage.setItem("bitu_jam_server", st.jam.serverUrl);
         try {
@@ -472,7 +472,7 @@
       };
       $("mj-join").onclick = () => {
         st.jam.name = ($("mj-name").value || "Listener").trim();
-        st.jam.serverUrl = ($("mj-srv").value || location.origin).trim();
+        st.jam.serverUrl = ($("mj-srv").value || "https://bituplayer-ytmusic.onrender.com").trim();
         localStorage.setItem("bitu_jam_name", st.jam.name);
         localStorage.setItem("bitu_jam_server", st.jam.serverUrl);
         connectJam($("mj-code").value);
@@ -523,7 +523,7 @@
   };
   $("m-settings-close").onclick = () => $("m-settings-modal").classList.add("hidden");
   $("m-set-save").onclick = async () => {
-    st.jam.serverUrl = ($("m-set-server").value || location.origin).trim();
+    st.jam.serverUrl = ($("m-set-server").value || "https://bituplayer-ytmusic.onrender.com").trim();
     st.jam.name = ($("m-set-name").value || "Encore").trim();
     localStorage.setItem("bitu_jam_server", st.jam.serverUrl);
     localStorage.setItem("bitu_jam_name", st.jam.name);
