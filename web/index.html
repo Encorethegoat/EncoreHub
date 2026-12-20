@@ -3,556 +3,371 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="referrer" content="no-referrer" />
-  <title>Squad Beats</title>
-  <link rel="icon" type="image/png" href="/assets/logo.png" />
-    <link rel="preconnect" href="https://www.youtube.com" />
-  <link rel="preconnect" href="https://i.ytimg.com" />
-  <link rel="preconnect" href="https://s.ytimg.com" />
+  <title>Bituplayer · YouTube Music</title>
+  <link rel="icon" href="/assets/logo.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Oswald:wght@500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
-<body data-mode="spatial">
+<body>
+  <!-- Dynamic Ambient Blurred Backdrop (matches current album art) -->
+  <div id="ambient-bg" class="ambient-bg">
+    <div id="ambient-img" class="ambient-img"></div>
+    <div class="ambient-vignette"></div>
+  </div>
 
-  <div id="ambientBg" class="ambient-bg" style="background-image:url('/assets/logo.png');"></div>
-  <div class="ambient-tint"></div>
+  <!-- Minimal Floating Top Bar -->
+  <header class="topbar">
+    <div class="brand" id="btn-home" title="Quick Picks">
+      <img src="/assets/logo.png" alt="Bituplayer" class="brand-logo" />
+      <div class="brand-text">
+        <span class="brand-name">Bituplayer</span>
+        <span class="brand-sub">YT Music · Ad-Free</span>
+      </div>
+    </div>
 
-  <!-- ============================================================
-       MODE 1: SPATIAL WINDOW
-       ============================================================ -->
-  <div id="mode-spatial" class="mode-screen">
-    <aside class="spatial-rail">
-      <button class="rail-btn active" data-view="discover" title="Discover">⌂</button>
-      <button class="rail-btn" data-view="albums" title="Albums">◉</button>
-      <button class="rail-btn" data-view="liked" title="Liked">♥</button>
-      <button class="rail-btn" data-view="downloads" title="Downloads">⬇</button>
-      <button class="rail-btn" data-view="lyrics" title="Synced Lyrics">♪</button>
-      <button class="rail-btn" data-view="blend" title="Blend">◎</button>
-      <button class="rail-btn" data-view="import" title="Import from Spotify / YT Music">↓</button>
-      <button class="rail-btn" data-view="sleeves" title="3D Album-Sleeve Queue">◫</button>
-      <button class="rail-btn" id="railCoverFlow" title="CoverFlow">▤</button>
-      <button class="rail-btn" id="railOcean" title="Focus Card">✦</button>
-      <button class="rail-btn" id="railExpand" title="Expand Window (F)">⤢</button>
-    </aside>
+    <div class="search-wrap">
+      <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path>
+      </svg>
+      <input
+        id="search-input"
+        type="text"
+        placeholder="Search YouTube Music or paste a YT Music URL..."
+        autocomplete="off"
+      />
+      <button id="search-clear" class="icon-btn-xs hidden" title="Clear">&times;</button>
 
-    <main class="spatial-window">
-      <header class="spatial-topbar">
-        <form id="spatialSearchForm" class="spatial-search">
-          <span style="opacity:0.65;">⌕</span>
-          <input id="spatialSearchInput" type="text" placeholder="Search songs, albums, artists..." autocomplete="off" />
-        </form>
+      <!-- Instant Search Popover -->
+      <div id="search-popover" class="search-popover hidden">
+        <div class="search-tabs">
+          <button class="stab active" data-filter="songs">Songs</button>
+          <button class="stab" data-filter="videos">Videos</button>
+          <button class="stab" data-filter="all">All</button>
+          <span id="search-status" class="search-status"></span>
+        </div>
+        <div id="search-results" class="search-results"></div>
+      </div>
+    </div>
 
-        <nav class="spatial-tabs">
-          <button class="tab-pill active" data-view="discover">Discover</button>
-          <button class="tab-pill" data-view="albums">Albums</button>
-          <button class="tab-pill" data-view="liked">Liked</button>
-          <button class="tab-pill" data-view="downloads">Downloads</button>
-          <button class="tab-pill" data-view="lyrics">Lyrics</button>
-          <button class="tab-pill" data-view="blend">Blend</button>
-          <button class="tab-pill" data-view="import">Import</button>
-          <button class="tab-pill" data-view="sleeves">3D Stack</button>
-          <button class="tab-pill" id="switchCoverFlowBtn">CoverFlow</button>
-          <button class="tab-pill" id="switchOceanBtn">Focus</button>
-        </nav>
+    <div class="topbar-right">
+      <!-- 3-Mode View Switcher -->
+      <div class="view-switcher" role="tablist">
+        <button class="vbtn active" data-view="poster" title="Editorial Poster Strip">Poster</button>
+        <button class="vbtn" data-view="stage" title="3D Cover Flow">Stage</button>
+        <button class="vbtn" data-view="vinyl" title="Vinyl Editorial">Vinyl</button>
+        <button class="vbtn" data-view="deck" title="Waveform Deck">Deck</button>
+      </div>
 
-        <div class="topbar-right">
-          <button id="pcSettingsBtn" class="rail-btn" title="UI Settings">⚙</button>
-          <button id="expandBtn" class="rail-btn" title="Expand / Collapse (F)">⤢</button>
-          <div class="profile-pill" id="loadMp3Trigger" title="Load MP3s from Device">
-            <img src="/assets/logo.png" alt="Squad Beats" />
-            <span style="font-family:var(--font-display); font-size:0.78rem; font-weight:700;">Squad Beats</span>
-            <input id="localMp3Input" type="file" accept="audio/*" multiple hidden />
+      <!-- AdBlock Pill -->
+      <button id="btn-adblock" class="pill-chip adblock-on" title="Ad Blocker & SponsorBlock Active">
+        <span class="dot-live"></span>
+        <span id="adblock-label">Ad-Free · 0</span>
+      </button>
+
+      <!-- Jam Session -->
+      <button id="btn-jam" class="pill-chip" title="Internet Jamming (Listen Together)">
+        <span class="dot-jam" id="jam-dot"></span>
+        <span id="jam-pill-label">Jam</span>
+      </button>
+
+      <!-- Downloads -->
+      <button id="btn-downloads" class="pill-chip" title="Local Downloads & Save Folder">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span id="downloads-pill-label">Downloads</span>
+      </button>
+
+      <!-- Library -->
+      <button id="btn-library" class="pill-chip" title="Liked & Playlists">Library</button>
+
+      <!-- Pop-out Floating Widget -->
+      <button id="btn-widget" class="pill-chip" title="Open Floating Desktop Widget">Widget</button>
+    </div>
+  </header>
+
+  <!-- Main Stage Container -->
+  <main class="main-stage">
+
+    <!-- ==================== VIEW 0: EDITORIAL POSTER THEME ==================== -->
+    <section id="view-poster" class="view-panel active">
+      <div class="poster-stage">
+        <div class="poster-bg-streaks"></div>
+
+        <!-- Top Editorial Meta Strip -->
+        <div class="poster-top-meta">
+          <span id="poster-count-label">MORE THAN 20 TRACKS</span>
+          <span class="poster-center-heading" id="poster-heading">NOW PLAYING</span>
+          <span>BITUPLAYER 2026</span>
+        </div>
+
+        <!-- Sharp Segmented Filter Bar -->
+        <div class="poster-filter-bar" id="poster-filters">
+          <button class="pf-btn active" data-pfilter="queue">ALL</button>
+          <button class="pf-btn" data-pfilter="liked">LIKED</button>
+          <button class="pf-btn" data-pfilter="downloads">DOWNLOADS</button>
+          <button class="pf-btn" data-pfilter="radio">RADIO</button>
+          <button class="pf-btn" data-pfilter="home">CHARTS</button>
+        </div>
+
+        <!-- Horizontal Flanking Strips + Center Featured Poster -->
+        <div class="poster-gallery" id="poster-gallery">
+          <div class="poster-flank poster-flank-left" id="poster-flank-left"></div>
+
+          <div class="poster-featured" id="poster-featured">
+            <img id="poster-feat-img" src="/assets/logo.png" alt="Featured Cover" referrerpolicy="no-referrer" />
+            <div class="poster-feat-grad"></div>
+            <div class="poster-feat-title" id="poster-feat-title">SELECT A TRACK</div>
+            <div class="poster-feat-artist" id="poster-feat-artist">YOUTUBE MUSIC</div>
+            <button class="poster-feat-cta" id="poster-feat-cta">PLAY TRACK ↗</button>
+          </div>
+
+          <div class="poster-flank poster-flank-right" id="poster-flank-right"></div>
+        </div>
+
+        <!-- Minimal Arrow Navigation -->
+        <div class="poster-arrows">
+          <button class="poster-arrow-btn" data-act="prev" title="Previous Track (←)">&#8592;</button>
+          <button class="poster-arrow-btn" data-act="next" title="Next Track (→)">&#8594;</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 1: 3D COVER FLOW STAGE (Ref 1) ==================== -->
+    <section id="view-stage" class="view-panel">
+      <div class="coverflow-viewport" id="coverflow-viewport">
+        <div class="coverflow-track" id="coverflow-track">
+          <!-- Populated dynamically with fanned 3D cards -->
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 2: VINYL EDITORIAL (Ref 3) ==================== -->
+    <section id="view-vinyl" class="view-panel">
+      <div class="vinyl-layout">
+        <!-- Left Editorial Poster Column -->
+        <div class="vinyl-left">
+          <div class="editorial-year" id="vinyl-year">2026</div>
+          <div class="editorial-artist" id="vinyl-artist-big">YOUTUBE MUSIC</div>
+          <div class="editorial-sub" id="vinyl-album-sub">PURE AD-FREE STREAMING</div>
+          <div class="editorial-poster-wrap">
+            <img id="vinyl-poster-img" src="/assets/logo.png" alt="Cover" />
           </div>
         </div>
-      </header>
 
-      <div class="spatial-body">
-        <!-- Left Column -->
-        <div class="spatial-col-left">
-          <div>
-            <div class="sub-head">
-              <span>Up Next</span>
-              <div style="display:flex; gap:8px; align-items:center;"><button id="autoplayToggleBtn" class="link-btn" title="Toggle Smart Autoplay">∞ Autoplay: ON</button><button id="expandQueueBtn" class="link-btn">See all</button></div>
+        <!-- Center Spinning Vinyl Disc -->
+        <div class="vinyl-center">
+          <div class="vinyl-disc" id="vinyl-disc">
+            <div class="vinyl-grooves"></div>
+            <div class="vinyl-sheen"></div>
+            <div class="vinyl-label">
+              <img id="vinyl-label-img" src="/assets/logo.png" alt="Label" />
+              <div class="vinyl-spindle"></div>
             </div>
-            <div id="upNextCards"></div>
           </div>
-          <div>
-            <div class="sub-head"><span>Continue Listening</span></div>
-            <div id="continueList"></div>
+          <div class="vinyl-meta-foot">
+            <span id="vinyl-track-title">Select a track</span>
+            <span class="vinyl-dot">•</span>
+            <span id="vinyl-track-artist">YouTube Music</span>
           </div>
         </div>
 
-        <!-- Right Column -->
-        <div class="spatial-col-right">
-          <!-- Default Hero Banner -->
-          <div id="heroBanner" class="hero-banner">
-            <img id="heroImg" class="hero-banner-bg crop-yt" src="/assets/logo.png" alt="" />
-            <div class="hero-banner-grad"></div>
-            <div class="hero-content">
-              <span class="hero-badge">Now Playing</span>
-              <div id="heroTitle" class="hero-title">Squad Beats</div>
-              <div id="heroArtist" class="hero-sub">Search any song or album to begin</div>
-              <div class="hero-actions">
-                <button id="heroPlayBtn" class="btn-accent">▶ Play</button>
-                <button id="heroLikeBtn" class="btn-glass">♡ Save</button>
-                <button id="heroNextBtn" class="btn-glass">⏭ Next</button>
-                <button id="heroLyricsBtn" class="btn-glass">♪ Lyrics</button>
-                <button id="heroDownloadBtn" class="btn-glass" title="Download 320kbps Audio">⬇ Download</button>
+        <!-- Right Mini Capsule + Lyrics/Bio Column -->
+        <div class="vinyl-right">
+          <div class="mini-capsule">
+            <img id="mini-thumb" src="/assets/logo.png" alt="" />
+            <div class="mini-info">
+              <div id="mini-title" class="mini-title">Not Playing</div>
+              <div id="mini-sub" class="mini-sub">Playing on Bituplayer</div>
+            </div>
+            <div class="mini-times">
+              <span id="mini-elapsed">0:00</span>
+              <div class="mini-prog-track" id="mini-prog-track">
+                <div class="mini-prog-fill" id="mini-prog-fill"></div>
               </div>
+              <span id="mini-remain">-0:00</span>
+            </div>
+            <div class="mini-ctrls">
+              <button class="mctrl" data-act="prev" title="Previous">
+                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M11 18V6l-8.5 6 8.5 6zm.5-6 8.5 6V6l-8.5 6z"/></svg>
+              </button>
+              <button class="mctrl play" data-act="play" title="Play/Pause">
+                <svg class="ico-play" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                <svg class="ico-pause hidden" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
+              </button>
+              <button class="mctrl" data-act="next" title="Next">
+                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/></svg>
+              </button>
             </div>
           </div>
 
-          <!-- Album Detail Container (shown when an Album is opened) -->
-          <div id="albumDetailSection" style="display:none;"></div>
+          <div class="editorial-tabs">
+            <button class="etab active" data-etab="lyrics">Lyrics</button>
+            <button class="etab" data-etab="bio">Artist</button>
+          </div>
+          <div id="vinyl-lyrics-box" class="editorial-scroll">
+            <p class="muted-note">Play any YouTube Music track to load synced lyrics.</p>
+          </div>
+          <div id="vinyl-bio-box" class="editorial-scroll hidden">
+            <p class="muted-note">Artist details will appear here.</p>
+          </div>
+        </div>
+      </div>
+    </section>
 
-          
-          <!-- Importer Container (Spotify & YouTube Music) -->
-          <div id="importSection" style="display:none;">
-            <div class="import-box">
-              <div>
-                <div style="font-family:var(--font-display); font-size:1.08rem; font-weight:800;">Import from Spotify &amp; YouTube Music</div>
-                <div style="font-size:0.78rem; color:var(--text-sub); margin-top:3px;">Paste any public Spotify or YouTube Music playlist, album, or song link.</div>
-              </div>
-              <form id="importForm" class="import-row">
-                <input id="importUrlInput" class="import-input" type="text" placeholder="https://open.spotify.com/playlist/... or https://music.youtube.com/playlist?list=..." autocomplete="off" />
-                <button id="importSubmitBtn" type="submit" class="btn-accent">Import</button>
-              </form>
-              <div id="importStatus" class="import-status"></div>
+    <!-- ==================== VIEW 3: WAVEFORM DECK (Ref 2) ==================== -->
+    <section id="view-deck" class="view-panel">
+      <div class="deck-card">
+        <div class="deck-top">
+          <div class="deck-art-wrap">
+            <img id="deck-art" src="/assets/logo.png" alt="Cover" />
+          </div>
+          <div class="deck-controls-col">
+            <div class="deck-context" id="deck-context">Now playing · YouTube Music</div>
+            <div class="deck-title" id="deck-title">Select a track</div>
+            <div class="deck-artist" id="deck-artist">Pure YouTube Music</div>
+
+            <!-- Interactive 48-bar Waveform Scrubber -->
+            <div class="waveform-wrap" id="deck-waveform" title="Click or drag to seek"></div>
+            <div class="waveform-times">
+              <span id="deck-elapsed">0:00</span>
+              <span id="deck-remain">-0:00</span>
             </div>
-            <div class="sub-head" style="margin-top:14px;">
-              <span id="importedHeading">Imported Playlists</span>
+
+            <!-- Main Transport -->
+            <div class="deck-transport">
+              <button class="dctrl" id="deck-shuffle" title="Shuffle">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>
+              </button>
+              <button class="dctrl" data-act="prev" title="Previous">
+                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+              </button>
+              <button class="dctrl-main" data-act="play" title="Play / Pause">
+                <svg class="ico-play" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                <svg class="ico-pause hidden" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
+              </button>
+              <button class="dctrl" data-act="next" title="Next">
+                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+              </button>
+              <button class="dctrl" id="deck-repeat" title="Repeat">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>
+              </button>
             </div>
-            <div id="importedGrid" class="poster-grid"></div>
-          </div>
 
-          <!-- Synced Lyrics Container (shown in Lyrics tab) -->
-          <div id="lyricsSection" style="display:none;">
-            <div class="sub-head"><span>Synced Lyrics</span><div style="display:flex; align-items:center; gap:6px;"><span id="lyricsMeta" style="font-size:0.72rem; color:var(--text-sub); font-weight:500;">Sync: 0.0s</span><button id="lyrMinusBtn" class="link-btn" style="padding:2px 6px;">-0.5s</button><button id="lyrPlusBtn" class="link-btn" style="padding:2px 6px;">+0.5s</button></div></div>
-            <div id="lyricsPanel" class="lyrics-panel"></div>
-          </div>
-
-                    
-          <!-- 3D Album-Sleeve Stack Container (Queue & Imported Playlists) -->
-          <div id="sleeveSection" style="display:none;">
-            <div class="sleeve-toolbar">
-              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                <span id="sleeveHeading" style="font-family:var(--font-display); font-weight:800; font-size:0.98rem;">3D Queue Stack</span>
-                <button id="sleeveSrcQueueBtn" class="sleeve-pill active">Queue</button>
-                <button id="sleeveSrcImportBtn" class="sleeve-pill">Imports</button>
-              </div>
-              <form id="sleeveQuickImportForm" class="sleeve-quick-import">
-                <input id="sleeveImportInput" type="text" placeholder="Paste Spotify / YT Music playlist URL..." autocomplete="off" />
-                <button type="submit">Import</button>
-              </form>
+            <!-- Volume Row -->
+            <div class="deck-vol-row">
+              <svg viewBox="0 0 24 24" fill="currentColor" class="vol-ico-sm"><path d="M7 9v6h4l5 5V4l-5 5H7z"/></svg>
+              <input id="deck-vol" type="range" min="0" max="1" step="0.01" value="0.85" class="sleek-slider" />
+              <svg viewBox="0 0 24 24" fill="currentColor" class="vol-ico-sm"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>
             </div>
-            <div id="sleevePlaylistPills" class="sleeve-pl-pills" style="display:none;"></div>
-            <div id="spatialSleeveViewport" class="sleeve-viewport"></div>
-          </div>
-
-          <!-- Recommended Artists Strip (Discover) -->
-          <div id="artistRecsSection" style="display:none;">
-            <div class="sub-head">
-              <span>Recommended Artists</span>
-              <button id="refreshArtistsBtn" class="link-btn">↻ Refresh</button>
-            </div>
-            <div id="artistRecsRow" class="artist-strip"></div>
-          </div>
-
-          <!-- Main Grid Section (Tracks or Albums) -->
-          <div id="mainGridSection">
-            <div class="sub-head" style="margin-top:2px;">
-              <div style="display:flex; align-items:center; gap:10px;">
-                <span id="gridHeading">Recommended for you</span>
-                <button id="refreshRecsBtn" class="link-btn" title="Refresh Mix">↻ Refresh</button>
-                <button id="toggleExpandGridBtn" class="link-btn">Show more</button>
-              </div>
-              <div style="display:flex; align-items:center; gap:8px; width:240px;">
-                <span id="spCurTime" class="time-mono">0:00</span>
-                <input id="spSeekBar" type="range" min="0" max="100" value="0" style="flex:1;" />
-                <span id="spDurTime" class="time-mono">0:00</span>
-              </div>
-            </div>
-            <div id="posterGrid" class="poster-grid"></div>
-          </div>
-        </div>
-      </div>
-    </main>
-  </div>
-
-  <!-- ============================================================
-       MODE 2: COVERFLOW STAGE
-       ============================================================ -->
-  <div id="mode-coverflow" class="mode-screen">
-    <div class="cf-topbar">
-      <button class="icon-btn" id="cfToSpatial" title="Spatial Window">⊞</button>
-      <button class="icon-btn" id="cfPrevTop">‹</button>
-      <button class="icon-btn" id="cfNextTop">›</button>
-      <form id="cfSearchForm">
-        <input id="cfSearchInput" class="cf-search-pill" type="text" placeholder="Search songs or albums..." autocomplete="off" />
-      </form>
-      <button class="icon-btn" id="cfToOcean" title="Focus Card">✦</button>
-      <button class="icon-btn" id="cfSettingsBtn" title="UI Settings">⚙</button>
-    </div>
-
-    <div id="cfStage" class="cf-stage"></div>
-
-    <div class="cf-dock">
-      <div style="display:flex; align-items:center; gap:4px;">
-        <button id="cfPrevBtn" class="icon-btn">⏮</button>
-        <button id="cfPlayBtn" class="icon-btn" style="font-size:1.25rem;">▶</button>
-        <button id="cfNextBtn" class="icon-btn">⏭</button>
-      </div>
-
-      <div class="cf-dock-inner">
-        <div class="cf-dock-thumb">
-          <img id="cfDockArt" src="/assets/logo.png" alt="" />
-        </div>
-        <div style="flex:1; min-width:0;">
-          <div id="cfDockTitle" style="font-family:var(--font-display); font-size:0.82rem; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Squad Beats</div>
-          <div id="cfDockArtist" style="font-size:0.7rem; opacity:0.72; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Select a track</div>
-        </div>
-        <input id="cfSeekBar" type="range" min="0" max="100" value="0" style="width:92px;" />
-      </div>
-
-      <div style="display:flex; align-items:center; gap:4px;">
-        <button id="cfLyricsBtn" class="icon-btn" title="Lyrics">♪</button>
-        <button id="cfDownloadBtn" class="icon-btn" title="Download 320kbps">⬇</button>
-        <button id="cfLikeBtn" class="icon-btn">♡</button>
-        <input id="cfVolBar" type="range" min="0" max="1" step="0.05" value="0.9" style="width:62px;" />
-      </div>
-    </div>
-  </div>
-
-  <!-- ============================================================
-       MODE 3: ADAPTIVE FOCUS CARD
-       ============================================================ -->
-  <div id="mode-ocean" class="mode-screen">
-    <nav class="ocean-nav">
-      <div class="ocean-nav-links">
-        <span id="ocToSpatial">Spatial</span>
-        <span id="ocToCoverFlow">CoverFlow</span>
-        <span style="opacity:1; font-weight:800;">Music</span>
-      </div>
-      <div style="display:flex; gap:14px; align-items:center;"><span id="ocSettingsBtn" style="cursor:pointer;" title="UI Settings">⚙</span><span id="ocQuickSearch" style="cursor:pointer; letter-spacing:2px;">•••</span></div>
-    </nav>
-
-    <div class="ocean-card">
-      <div class="ocean-card-top">
-        <div class="ocean-art-wrap">
-          <img id="ocArt" src="/assets/logo.png" alt="" />
-        </div>
-        <div style="flex:1; min-width:0;">
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
-            <div id="ocTitle" style="font-family:var(--font-display); font-size:1.08rem; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Squad Beats</div>
-            <span id="ocLikeCheck" class="ocean-check" title="Save">✓</span>
-          </div>
-          <div id="ocArtist" style="font-size:0.84rem; color:rgba(255,255,255,0.72); margin-top:2px;">Select a song</div>
-          <div style="margin-top:12px; display:flex; align-items:center; gap:8px;">
-            <span id="ocCur" class="time-mono">0:00</span>
-            <input id="ocSeek" type="range" min="0" max="100" value="0" style="flex:1;" />
-            <span id="ocDur" class="time-mono">0:00</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="ocean-card-bottom">
-        <div style="display:flex; gap:8px;">
-          <button id="ocPrev" class="circle-btn">⏮</button>
-          <button id="ocPlay" class="circle-btn primary">▶</button>
-          <button id="ocNext" class="circle-btn">⏭</button>
-          <button id="ocLyricsBtn" class="circle-btn" title="Lyrics">♪</button>
-          <button id="ocDownloadBtn" class="circle-btn" title="Download 320kbps">⬇</button>
-        </div>
-        <button id="ocFollowBtn" class="adaptive-pill">+ Follow</button>
-      </div>
-    </div>
-
-    <div style="font-family:var(--font-display); font-size:0.74rem; opacity:0.45;">Squad Beats</div>
-  </div>
-
-  
-
-  <!-- ============================================================
-       MODE 4: STANDBY MINIMAL (Dark Landscape Split — image_c41e62.jpg)
-       ============================================================ -->
-  <div id="mode-standby" class="mode-screen">
-    <div class="sb-topbar">
-      <button class="sb-pill-btn" id="sbSettingsBtn" title="Switch UI">⚙ UI</button>
-      <form id="sbSearchForm" class="sb-search-wrap">
-        <input id="sbSearchInput" type="text" placeholder="Search songs, artists..." autocomplete="off" />
-      </form>
-      <div style="display:flex; gap:8px;">
-        <button class="sb-pill-btn" id="sbAutoplayBtn" title="Toggle Smart Autoplay">∞ ON</button>
-        <button class="sb-pill-btn" id="sbLyricsBtn" title="Lyrics">♪</button>
-        <button class="sb-pill-btn" id="sbDownloadBtn" title="Download 320kbps">⬇</button>
-      </div>
-    </div>
-
-    <div class="sb-card">
-      <div class="sb-art-col">
-        <div class="sb-art-frame">
-          <img id="sbArt" src="/assets/logo.png" alt="" />
-        </div>
-      </div>
-
-      <div class="sb-ctrl-col">
-        <div class="sb-meta-block">
-          <div class="sb-brand-row">
-            <span class="sb-brand-dot">♪</span>
-            <span class="sb-brand-label">SQUAD BEATS</span>
-          </div>
-          <div id="sbTitle" class="sb-title">Squad Beats</div>
-          <div id="sbArtist" class="sb-artist">Pick a track to play</div>
-        </div>
-
-        <div class="sb-scrub-block">
-          <input id="sbSeekBar" class="sb-thick-range" type="range" min="0" max="100" value="0" />
-          <div class="sb-time-row">
-            <span id="sbCurTime" class="time-mono">0:00</span>
-            <span id="sbRemTime" class="time-mono">-0:00</span>
           </div>
         </div>
 
-        <div class="sb-transport-row">
-          <button id="sbPrevBtn" class="sb-trans-btn" title="Previous">⏮</button>
-          <button id="sbPlayBtn" class="sb-trans-btn main" title="Play / Pause">▶</button>
-          <button id="sbNextBtn" class="sb-trans-btn" title="Next">⏭</button>
-          <button id="sbLikeBtn" class="sb-trans-btn sub" title="Save">♡</button>
+        <!-- Up Next Dock Strip -->
+        <div class="deck-upnext-head">
+          <span>Up next</span>
+          <span id="deck-queue-meta">0 tracks · 0 min</span>
         </div>
-
-        <div class="sb-vol-row">
-          <span class="sb-vol-ico">🔈</span>
-          <input id="sbVolBar" class="sb-thick-range vol" type="range" min="0" max="1" step="0.02" value="0.9" />
-          <span class="sb-vol-ico">🔊</span>
-        </div>
+        <div class="deck-upnext-strip" id="deck-upnext-strip"></div>
       </div>
-    </div>
-  </div>
+    </section>
 
-  <!-- ============================================================
-       MODE 5: EDITORIAL OS (Mobile-Only UI & Optional PC Mode — video_1.mp4)
-       ============================================================ -->
-  <div id="mode-editorial" class="mode-screen">
-    <div id="edShell" class="ed-shell">
-      <!-- Top Bar -->
-      <header class="ed-topbar">
-        <button id="edDirBtn" class="ed-top-btn" title="Library & Search">☰</button>
-        <div class="ed-top-pill" id="edTopBadge">SQUAD BEATS</div>
-        <div style="display:flex; gap:6px; align-items:center;">
-          <button id="edSettingsBtn" class="ed-top-btn pc-only-btn" title="Switch PC UI">⚙</button>
-          <button id="edStackBtn" class="ed-top-btn" title="Card Stack View">⌄</button>
-        </div>
-      </header>
+  </main>
 
-      <!-- SUB-VIEW A: FULL-BLEED COLOR-CODED HERO CARD (00:00–00:06 of video) -->
-      <section id="edHeroView" class="ed-subview active">
-        <div class="ed-title-zone">
-          <div id="edBigTitle" class="ed-big-title">Squad Beats</div>
-          <div class="ed-sub-row">
-            <div class="ed-avatar-pills" id="edMiniAvatars"></div>
-            <span id="edSubArtist" class="ed-sub-artist">Tap ☰ to search or pick a track</span>
-          </div>
-        </div>
-
-        <div class="ed-hero-grid">
-          <div class="ed-art-box" id="edArtTap">
-            <img id="edHeroArt" src="/assets/logo.png" alt="" />
-          </div>
-          <div class="ed-action-col">
-            <button id="edPlayTile" class="ed-tile light">
-              <span id="edPlayIcon" class="ed-tile-ico">▶</span>
-              <span id="edPlayLabel" class="ed-tile-txt">Play<br />Track</span>
-            </button>
-            <button id="edSaveTile" class="ed-tile dark">
-              <span id="edSaveIcon" class="ed-tile-ico">+</span>
-              <span id="edSaveLabel" class="ed-tile-txt">Save<br />Song</span>
-            </button>
-          </div>
-        </div>
-
-        <!-- Scrubber & Quick Controls -->
-        <div class="ed-player-strip">
-          <div class="ed-scrub-line">
-            <span id="edCurTime" class="ed-mono">0:00</span>
-            <input id="edSeekBar" class="ed-range" type="range" min="0" max="100" value="0" />
-            <span id="edDurTime" class="ed-mono">0:00</span>
-          </div>
-          <div class="ed-ctrl-bar">
-            <button id="edPrevBtn" class="ed-ctrl-btn" title="Previous">⏮</button>
-            <button id="edLyricsBtn" class="ed-ctrl-btn" title="Synced Lyrics">♪ Lyrics</button>
-            <button id="edDownloadBtn" class="ed-ctrl-btn" title="Download 320kbps">⬇ Save</button>
-            <button id="edNextBtn" class="ed-ctrl-btn" title="Next">⏭</button>
-          </div>
-        </div>
-
-        <!-- Bottom Mosaic Strip (Upcoming / Recommendations) -->
-        <div class="ed-mosaic-block">
-          <div class="ed-mosaic-head">
-            <span>Up Next &amp; Mix</span>
-            <div style="display:flex; gap:10px; align-items:center;"><button id="edAutoplayBtn" class="ed-link-btn" title="Toggle Smart Autoplay">∞ Auto: ON</button><button id="edRefreshMixBtn" class="ed-link-btn">↻ Refresh</button></div>
-          </div>
-          <div id="edMosaicRow" class="ed-mosaic-row"></div>
-        </div>
-      </section>
-
-      <!-- SUB-VIEW B: 3D ALBUM-SLEEVE STACK DECK (Queue & Imported Playlists) -->
-      <section id="edStackView" class="ed-subview">
-        <div class="ed-sleeve-bar">
-          <button id="edSleeveQueueBtn" class="ed-sleeve-pill active">Queue</button>
-          <button id="edSleeveImportsBtn" class="ed-sleeve-pill">Imports</button>
-          <button id="edSleeveToggleImpBtn" class="ed-sleeve-pill">+ Import</button>
-        </div>
-        <form id="edSleeveImportForm" class="ed-sleeve-imp-form" style="display:none;">
-          <input id="edSleeveImportInput" type="text" placeholder="Paste Spotify or YT Music link..." autocomplete="off" />
-          <button type="submit">Go</button>
-        </form>
-        <div id="edSleevePlPills" class="sleeve-pl-pills" style="display:none; padding:0 12px 6px;"></div>
-        <div id="edStackList" class="sleeve-viewport ed-sleeve-vp"></div>
-      </section>
-
-      <!-- SUB-VIEW C: CLEAN LIGHT EDITORIAL DIRECTORY (00:12 of video) -->
-      <section id="edDirView" class="ed-subview ed-dir-surface">
-        <div class="ed-dir-head">
-          <div class="ed-dir-title">Library</div>
-          <button id="edDirCloseBtn" class="ed-dir-close">✕</button>
-        </div>
-
-        <form id="edSearchForm" class="ed-dir-search">
-          <span>⌕</span>
-          <input id="edSearchInput" type="text" placeholder="Search songs, artists, albums..." autocomplete="off" />
-        </form>
-
-        <div class="ed-dir-tabs" id="edDirTabs">
-          <button class="ed-dir-tab active" data-edtab="discover">For You</button>
-          <button class="ed-dir-tab" data-edtab="artists">Artists</button>
-          <button class="ed-dir-tab" data-edtab="search">Search</button>
-          <button class="ed-dir-tab" data-edtab="liked">Liked</button>
-          <button class="ed-dir-tab" data-edtab="downloads">Downloads</button>
-          <button class="ed-dir-tab" data-edtab="import">Import</button>
-        </div>
-
-        <!-- Inline Import Box inside Editorial Directory -->
-        <div id="edImportBox" class="ed-dir-import" style="display:none;">
-          <form id="edImportForm" style="display:flex; gap:8px;">
-            <input id="edImportInput" type="text" placeholder="Paste Spotify or YouTube Music URL..." autocomplete="off" />
-            <button id="edImportSubmit" type="submit">Import</button>
-          </form>
-          <div id="edImportStatus" style="font-size:0.75rem; margin-top:6px; opacity:0.75;"></div>
-        </div>
-
-        <div id="edDirContent" class="ed-dir-list"></div>
-      </section>
-    </div>
-  </div>
-
-  
-  <!-- ============================================================
-       MODE 6: FULL-SCREEN 3D ALBUM-SLEEVE STACK (PC / Desktop)
-       ============================================================ -->
-  <div id="mode-sleeves" class="mode-screen">
-    <div class="fs-sleeve-top">
-      <div style="display:flex; align-items:center; gap:8px;">
-        <button id="fsSleeveSettingsBtn" class="sb-pill-btn">⚙ UI</button>
-        <button id="fsSleeveQueueBtn" class="sb-pill-btn active">Queue</button>
-        <button id="fsSleeveImportsBtn" class="sb-pill-btn">Imports</button>
-      </div>
-      <form id="fsSleeveImportForm" class="sb-search-wrap" style="display:flex; gap:6px; max-width:440px;">
-        <input id="fsSleeveImportInput" type="text" placeholder="Import Spotify / YT Music playlist URL..." autocomplete="off" />
-        <button type="submit" class="sb-pill-btn">Import</button>
-      </form>
-      <div style="display:flex; align-items:center; gap:6px;">
-        <button id="fsSleevePrevBtn" class="sb-pill-btn">⏮</button>
-        <button id="fsSleevePlayBtn" class="sb-pill-btn">▶</button>
-        <button id="fsSleeveNextBtn" class="sb-pill-btn">⏭</button>
-        <button id="fsSleeveLyricsBtn" class="sb-pill-btn">♪</button>
-      </div>
-    </div>
-    <div id="fsSleevePlPills" class="sleeve-pl-pills" style="display:none; max-width:720px; width:100%;"></div>
-    <div id="fsSleeveViewport" class="sleeve-viewport fs-sleeve-vp"></div>
-  </div>
-
-  <!-- ============================================================
-       PC UI SETTINGS MODAL (Switch UI on Desktop / Website)
-       ============================================================ -->
-  <div id="settingsModal" class="lyrics-modal">
-    <div class="lyrics-modal-box" style="max-width:540px; height:auto; max-height:84vh;">
-      <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
-        <div>
-          <div style="font-family:var(--font-display); font-size:1.18rem; font-weight:800;">PC Interface Settings</div>
-          <div style="font-size:0.78rem; color:var(--dyn-accent);">Choose your preferred desktop layout</div>
-        </div>
-        <button id="closeSettingsModal" class="btn-glass" style="padding:7px 16px;">Done</button>
-      </div>
-      <div class="ui-picker-grid">
-        <button class="ui-pick-card" data-pick-mode="spatial">
-          <div class="ui-pick-title">Spatial Window</div>
-          <div class="ui-pick-sub">Full frosted-glass desktop dashboard with queue, artists &amp; albums</div>
+  <!-- ==================== FLOATING GLASS PILL DOCK (Ref 1) ==================== -->
+  <footer class="pill-dock-wrap" id="pill-dock-wrap">
+    <div class="pill-dock">
+      <!-- Left Transport -->
+      <div class="dock-left">
+        <button class="dock-btn" data-act="prev" title="Previous (←)">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M11 18V6l-8.5 6 8.5 6zm.5-6 8.5 6V6l-8.5 6z"/></svg>
         </button>
-        <button class="ui-pick-card" data-pick-mode="coverflow">
-          <div class="ui-pick-title">CoverFlow Stage</div>
-          <div class="ui-pick-sub">3D fanned album-art carousel with floating transport dock</div>
+        <button class="dock-btn play-btn" data-act="play" title="Play / Pause (Space)">
+          <svg class="ico-play" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+          <svg class="ico-pause hidden" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
         </button>
-        <button class="ui-pick-card" data-pick-mode="standby">
-          <div class="ui-pick-title">StandBy Minimal</div>
-          <div class="ui-pick-sub">Sleek dark landscape split-screen player with thick scrubber &amp; volume</div>
-        </button>
-        <button class="ui-pick-card" data-pick-mode="editorial">
-          <div class="ui-pick-title">Editorial OS</div>
-          <div class="ui-pick-sub">Bold color-coded Swiss card deck &amp; stacked artist cards</div>
-        </button>
-        <button class="ui-pick-card" data-pick-mode="sleeves">
-          <div class="ui-pick-title">3D Sleeve Stack</div>
-          <div class="ui-pick-sub">Tilted 3D vinyl/album sleeves with colored spines for Queue &amp; Imports</div>
-        </button>
-        <button class="ui-pick-card" data-pick-mode="ocean">
-          <div class="ui-pick-title">Focus Card</div>
-          <div class="ui-pick-sub">Compact adaptive floating card player</div>
+        <button class="dock-btn" data-act="next" title="Next (→)">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/></svg>
         </button>
       </div>
-    </div>
-  </div>
 
-  <!-- FLOATING SYNCED LYRICS OVERLAY (CoverFlow & Focus Modes) -->
-  <div id="lyricsModal" class="lyrics-modal">
-    <div class="lyrics-modal-box">
-      <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
-        <div style="min-width:0;">
-          <div id="lmTitle" style="font-family:var(--font-display); font-size:1.15rem; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Lyrics</div>
-          <div id="lmArtist" style="font-size:0.8rem; color:var(--dyn-accent);">Synced to playback</div>
+      <!-- Center Dark Inner Capsule with Integrated Seek Bar -->
+      <div class="dock-center" id="dock-capsule">
+        <img id="dock-thumb" src="/assets/logo.png" alt="Cover" class="dock-thumb" />
+        <div class="dock-meta">
+          <div id="dock-title" class="dock-title">Bituplayer</div>
+          <div id="dock-artist" class="dock-artist">Pure YouTube Music</div>
         </div>
-        <div style="display:flex; align-items:center; gap:6px;"><button id="lmMinusBtn" class="btn-glass" style="padding:5px 10px; font-size:0.74rem;">-0.5s</button><span id="lmSyncVal" class="time-mono">0.0s</span><button id="lmPlusBtn" class="btn-glass" style="padding:5px 10px; font-size:0.74rem;">+0.5s</button><button id="closeLyricsModal" class="btn-glass" style="padding:7px 16px;">Close</button></div>
-      </div>
-      <div id="lyricsModalScroll" class="lyrics-modal-scroll"></div>
-    </div>
-  </div>
-
-    <!-- Dual Hidden YouTube IFrame Decks (A/B Pre-Buffering for Instant Skips) -->
-  <div id="ytPlayerHost" style="position:fixed; bottom:0; right:0; width:440px; height:220px; opacity:0.001; pointer-events:none; z-index:-1; overflow:hidden; display:flex;">
-    <div id="ytDeckA" style="width:220px; height:220px;"></div>
-    <div id="ytDeckB" style="width:220px; height:220px;"></div>
-  </div>
-
-    <!-- FLOATING SEARCH RESULTS MODAL (For CoverFlow & Focus Modes — Never Auto-Plays) -->
-  <div id="searchModal" class="lyrics-modal">
-    <div class="lyrics-modal-box">
-      <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
-        <div style="min-width:0;">
-          <div id="smTitle" style="font-family:var(--font-display); font-size:1.12rem; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Search Results</div>
-          <div id="smSub" style="font-size:0.78rem; color:var(--dyn-accent);">Pick any song to play — current track keeps playing</div>
+        <div class="dock-eq paused" id="dock-eq" aria-hidden="true">
+          <span></span><span></span><span></span><span></span>
         </div>
-        <button id="closeSearchModal" class="btn-glass" style="padding:7px 16px;">Close</button>
+        <button class="dock-mini-btn" id="btn-dl-track" title="Download Track Locally">
+          <svg class="ico-dl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <svg class="ico-dl-done hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"/></svg>
+        </button>
+        <button class="dock-mini-btn" id="btn-like" title="Like Track">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 0 0 0-7.78z"/></svg>
+        </button>
+        <button class="dock-mini-btn" id="btn-more" title="Track Options">
+          <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
+        </button>
+
+        <!-- Sleek Bottom Seek Bar inside Capsule -->
+        <div class="dock-seek-hit" id="dock-seek-hit" title="Click or drag to seek">
+          <div class="dock-seek-bg">
+            <div class="dock-seek-fill" id="dock-seek-fill"></div>
+          </div>
+        </div>
       </div>
-      <div id="searchModalList" class="lyrics-modal-scroll" style="gap:8px;"></div>
+
+      <!-- Right Tools: Lyrics, Queue, Volume -->
+      <div class="dock-right">
+        <button class="dock-btn" id="btn-lyrics-drawer" title="Lyrics">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M9 10h.01M14 10h.01"/></svg>
+        </button>
+        <button class="dock-btn" id="btn-queue-drawer" title="Up Next Queue">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+        </button>
+        <div class="vol-pop-wrap">
+          <button class="dock-btn" id="btn-vol-toggle" title="Volume">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>
+          </button>
+          <div class="vol-popover hidden" id="vol-popover">
+            <input id="dock-vol" type="range" min="0" max="1" step="0.01" value="0.85" class="sleek-slider" />
+          </div>
+        </div>
+      </div>
     </div>
+  </footer>
+
+  <!-- ==================== SLIDE-OVER DRAWERS (Lyrics / Queue / Library / AdBlock) ==================== -->
+  <aside id="side-drawer" class="side-drawer hidden">
+    <div class="drawer-head">
+      <h3 id="drawer-title">Up Next</h3>
+      <button id="drawer-close" class="icon-btn-xs">&times;</button>
+    </div>
+    <div id="drawer-body" class="drawer-body"></div>
+  </aside>
+
+  <!-- Context Menu for "..." -->
+  <div id="more-menu" class="more-menu hidden">
+    <button id="menu-dl-now">Download Track Locally</button>
+    <button id="menu-dl-folder">Change Download Folder…</button>
+    <button id="menu-radio">Start YT Music Radio from Track</button>
+    <button id="menu-add-pl">Add to Playlist…</button>
+    <button id="menu-open-widget">Pop-out Desktop Widget</button>
+    <button id="menu-toggle-sb">SponsorBlock Non-Music Skip: ON</button>
   </div>
 
-  <!-- TOAST NOTIFICATION -->
-  <div id="sbToast" class="sb-toast"></div>
+  <!-- Floating Jam Reactions Layer -->
+  <div id="jam-reactions-layer" class="jam-reactions-layer"></div>
 
-  <audio id="audioPlayer" referrerpolicy="no-referrer"></audio>
-  <script src="https://www.youtube.com/iframe_api"></script>
+  <!-- Subtle Toast Notification -->
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- Hidden HTML5 Audio Element (Direct Ad-Free Stream) -->
+  <audio id="audio-el" preload="auto" crossorigin="anonymous"></audio>
+
   <script src="/app.js"></script>
 </body>
 </html>

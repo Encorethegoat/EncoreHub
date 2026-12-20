@@ -8,18 +8,16 @@ import time
 import urllib.request
 from pathlib import Path
 
-# Prevent pythonw / --noconsole crash when stdout/stderr are None
-APP_DATA_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "SquadBeats"
+APP_DATA_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Bituplayer_YTMusic"
 APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 if sys.stdout is None or sys.stderr is None:
-    log_file = open(APP_DATA_DIR / "squadbeats.log", "a", encoding="utf-8")
+    log_file = open(APP_DATA_DIR / "bituplayer.log", "a", encoding="utf-8")
     if sys.stdout is None:
         sys.stdout = log_file
     if sys.stderr is None:
         sys.stderr = log_file
 
-# Ensure bundled backend/ is importable both in dev and PyInstaller frozen mode
 if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
     BASE_DIR = Path(sys._MEIPASS)
 else:
@@ -36,6 +34,7 @@ except Exception:
     pass
 
 import uvicorn
+import backend.server as srv_mod
 from backend.server import app as fastapi_app
 
 
@@ -71,12 +70,10 @@ def start_backend_thread(port: int) -> None:
         use_colors=False,
     )
     server = uvicorn.Server(config)
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
+    threading.Thread(target=server.run, daemon=True).start()
 
 
-def launch_edge_or_chrome_app_window(url: str) -> bool:
-    """Fallback native-style app window (no browser tabs/address bar)."""
+def launch_browser_app_window(url: str) -> bool:
     candidates = [
         shutil.which("msedge"),
         r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
@@ -104,29 +101,61 @@ def main() -> None:
     start_backend_thread(port)
     wait_for_server(port)
     url = f"http://127.0.0.1:{port}/"
+    widget_url = f"http://127.0.0.1:{port}/widget"
 
-    # Primary: Native GUI window via pywebview (Windows WebView2)
     try:
         import webview
 
-        storage_dir = str(APP_DATA_DIR / "webview_storage")
-        webview.create_window(
-            title="Squad Beats",
+        widget_win = {"ref": None}
+
+        main_win = webview.create_window(
+            title="Bituplayer · YouTube Music",
             url=url,
             width=1280,
             height=820,
-            min_size=(920, 620),
-            resizable=True,
-            background_color="#090C10",
+            min_size=(460, 620),
+            background_color="#0d0b0a",
         )
+
+        def open_floating_widget():
+            if widget_win["ref"] is not None:
+                try:
+                    widget_win["ref"].show()
+                    return
+                except Exception:
+                    widget_win["ref"] = None
+            w = webview.create_window(
+                title="Bituplayer Widget",
+                url=widget_url,
+                width=540,
+                height=340,
+                resizable=True,
+                on_top=True,
+                background_color="#0e0c0b",
+            )
+            widget_win["ref"] = w
+
+        def pick_folder_dialog(initial_dir: str):
+            dialog_type = getattr(getattr(webview, "FileDialog", None), "FOLDER", getattr(webview, "FOLDER_DIALOG", 20))
+            init = initial_dir if initial_dir and Path(initial_dir).exists() else str(Path.home())
+            result = main_win.create_file_dialog(dialog_type, directory=init)
+            if isinstance(result, (list, tuple)) and result:
+                return result[0]
+            if isinstance(result, str) and result:
+                return result
+            return None
+
+        srv_mod._widget_launcher_cb = open_floating_widget
+        srv_mod._folder_picker_cb = pick_folder_dialog
+
         webview.start(
+            gui="edgechromium" if sys.platform == "win32" else None,
             private_mode=False,
-            storage_path=storage_dir,
+            storage_path=str(APP_DATA_DIR / "webview_storage"),
         )
         os._exit(0)
     except Exception:
-        # Fallback: Standalone Chromium/Edge native app window (still zero terminal & zero tabs)
-        if not launch_edge_or_chrome_app_window(url):
+        if not launch_browser_app_window(url):
             import webbrowser
             webbrowser.open(url)
             try:
@@ -134,7 +163,6 @@ def main() -> None:
                     time.sleep(1)
             except KeyboardInterrupt:
                 pass
-        os._exit(0)
 
 
 if __name__ == "__main__":
