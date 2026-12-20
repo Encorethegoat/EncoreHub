@@ -19,6 +19,8 @@
       active: [],
       list: [],
     },
+    isCloud: false,
+    auth: { authenticated: false, source: "none", label: "YT Login" },
     searchFilter: "songs",
     drawerMode: null,
   };
@@ -390,6 +392,17 @@
 
   async function downloadTrack(track) {
     if (!track || !track.videoId) return;
+    if (state.isCloud) {
+      toast(`Saving "${track.title}" to your device...`);
+      const qs = new URLSearchParams({ title: track.title || "Track", artist: track.artist || "YouTube Music" });
+      const a = document.createElement("a");
+      a.href = `/api/downloads/direct/${encodeURIComponent(track.videoId)}?${qs}`;
+      a.download = `${track.artist || "YouTube Music"} - ${track.title || "Track"}.m4a`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      return;
+    }
     if (isDownloaded(track.videoId)) {
       toast("Already downloaded locally");
       return;
@@ -445,6 +458,27 @@
 
   function renderDownloadsDrawer(preserveInput = false) {
     const body = $("drawer-body");
+    if (state.isCloud) {
+      const cur = currentTrack();
+      body.innerHTML = `
+        <div class="dl-card">
+          <div class="dl-label">Cloud Mode · Direct Device Downloads</div>
+          <p class="muted-note" style="font-size:12px;line-height:1.5;margin-bottom:10px">
+            Running on Render cloud. Clicking any download icon saves the audio file straight to your browser or phone's Downloads folder.
+          </p>
+          ${cur ? `<button id="btn-cloud-dl-cur" class="dl-btn primary" style="width:100%">Download "${escapeHtml(cur.title)}"</button>` : ""}
+        </div>
+        <div class="dl-card">
+          <div class="dl-label">Custom Folder Picker</div>
+          <p class="muted-note" style="font-size:11.5px;line-height:1.45">
+            Run <b>Run_Bituplayer_GUI.bat</b> locally on Windows/Linux/Mac to choose a custom folder and play offline from disk.
+          </p>
+        </div>
+      `;
+      const b = document.getElementById("btn-cloud-dl-cur");
+      if (b && cur) b.addEventListener("click", () => downloadTrack(cur));
+      return;
+    }
     const existingInput = preserveInput ? document.getElementById("dl-path-input") : null;
     const focused = existingInput && document.activeElement === existingInput;
     const curVal = focused ? existingInput.value : (state.downloads.settings.download_dir || "");
@@ -852,6 +886,121 @@
     });
   }
 
+
+  // ---------------- YouTube Session / Cookie Login ----------------
+  async function refreshAuthStatus() {
+    try {
+      const r = await fetch("/api/health");
+      const d = await r.json();
+      state.isCloud = !!d.is_cloud;
+      if (d.auth) state.auth = d.auth;
+      const btn = $("btn-auth");
+      if (btn) {
+        btn.classList.toggle("auth-ok", !!state.auth.authenticated);
+        $("auth-pill-label").textContent = state.auth.authenticated ? "YT Connected" : "YT Login";
+      }
+      if (state.drawerMode === "auth") renderAuthDrawer();
+    } catch (_) {}
+  }
+
+  function renderAuthDrawer() {
+    const body = $("drawer-body");
+    const ok = !!state.auth.authenticated;
+    body.innerHTML = `
+      <div class="dl-card">
+        <div class="dl-label">Session Status</div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
+          <span style="font-size:13px;font-weight:700;color:${ok ? "#4ade80" : "#fbbf24"}">${escapeHtml(state.auth.label || "Guest + Auto-Fallback")}</span>
+          ${ok && state.auth.source !== "render_secret" ? `<button id="btn-auth-logout" class="dl-btn" style="color:#f87171">Disconnect</button>` : ""}
+        </div>
+        <p class="muted-note" style="font-size:11.5px;line-height:1.45">
+          ${ok
+            ? "Authenticated YouTube session active. Cloud bot checks are bypassed."
+            : "Zero-setup auto-fallback is active (iOS/TV clients + Piped/Invidious mirrors). For 100% reliability on Render, paste cookies.txt below once."}
+        </p>
+      </div>
+
+      ${!state.isCloud ? `
+      <div class="dl-card">
+        <div class="dl-label">1-Click PC Browser Cookie Sync</div>
+        <p class="muted-note" style="font-size:11.5px;margin-bottom:8px">Pull your existing YouTube login directly from your browser:</p>
+        <div class="dl-btn-row">
+          <button class="dl-btn" data-bsync="chrome">Chrome</button>
+          <button class="dl-btn" data-bsync="edge">Edge</button>
+          <button class="dl-btn" data-bsync="brave">Brave</button>
+          <button class="dl-btn" data-bsync="firefox">Firefox</button>
+        </div>
+      </div>` : ""}
+
+      <div class="dl-card">
+        <div class="dl-label">Upload or Paste cookies.txt (Render & PC)</div>
+        <p class="muted-note" style="font-size:11px;line-height:1.45;margin-bottom:8px">
+          1. Open <b>music.youtube.com</b> in an incognito tab & sign in (use a secondary account).<br/>
+          2. Export cookies with <i>Get cookies.txt LOCALLY</i> extension.<br/>
+          3. Upload the file or paste below (or add as Render Secret File <b>cookies.txt</b>).
+        </p>
+        <input id="auth-file-in" type="file" accept=".txt" style="width:100%;font-size:11px;margin-bottom:8px;color:#ccc" />
+        <textarea id="auth-cookies-txt" class="dl-textarea" placeholder="# Netscape HTTP Cookie File&#10;.youtube.com	TRUE	/	TRUE	..."></textarea>
+        <button id="btn-auth-save" class="dl-btn primary" style="width:100%">Save YouTube Cookies</button>
+      </div>
+    `;
+
+    const fileIn = $("auth-file-in");
+    if (fileIn) {
+      fileIn.addEventListener("change", async (e) => {
+        const f = e.target.files?.[0];
+        if (!f) return;
+        $("auth-cookies-txt").value = await f.text();
+      });
+    }
+
+    $("btn-auth-save").addEventListener("click", async () => {
+      const txt = $("auth-cookies-txt").value.trim();
+      if (!txt) return toast("Paste or upload cookies.txt first");
+      try {
+        const r = await fetch("/api/auth/cookies", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cookies_text: txt }),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.detail || "Invalid cookies");
+        toast("YouTube cookies saved! Playback unlocked.");
+        await refreshAuthStatus();
+      } catch (e) {
+        toast(e.message || "Failed to save cookies");
+      }
+    });
+
+    const outBtn = document.getElementById("btn-auth-logout");
+    if (outBtn) {
+      outBtn.addEventListener("click", async () => {
+        await fetch("/api/auth/logout", { method: "POST" });
+        toast("Disconnected YouTube cookies");
+        await refreshAuthStatus();
+      });
+    }
+
+    body.querySelectorAll("[data-bsync]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const br = b.dataset.bsync;
+        try {
+          const r = await fetch("/api/auth/browser-sync", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ browser: br }),
+          });
+          const d = await r.json();
+          if (!r.ok) throw new Error(d.detail || "Sync failed");
+          toast(`Synced with ${br.toUpperCase()}!`);
+          await refreshAuthStatus();
+        } catch (e) {
+          toast(e.message || "Browser sync failed");
+        }
+      });
+    });
+  }
+
   // ---------------- Lyrics & Artist Info ----------------
   function parseLrc(lrcText) {
     if (!lrcText) return [];
@@ -1001,6 +1150,13 @@
   });
 
   audio.addEventListener("ended", nextTrack);
+  audio.addEventListener("error", () => {
+    if (currentTrack()) {
+      toast(state.isCloud && !state.auth.authenticated
+        ? "Cloud IP blocked by YouTube — open YT Login to paste cookies.txt"
+        : "Stream failed — trying next track or retry");
+    }
+  });
   audio.addEventListener("play", () => { state.isPlaying = true; updatePlayStateUI(); });
   audio.addEventListener("pause", () => { state.isPlaying = false; updatePlayStateUI(); });
 
@@ -1101,6 +1257,8 @@
       refreshDownloads(false).then(() => renderDownloadsDrawer(false));
     } else if (mode === "jam") {
       renderJamDrawer();
+    } else if (mode === "auth") {
+      renderAuthDrawer();
     }
   }
 
@@ -1262,6 +1420,7 @@
   $("btn-library").addEventListener("click", () => openDrawer("library", "Library"));
   $("btn-downloads").addEventListener("click", () => openDrawer("downloads", "Downloads"));
   $("btn-jam").addEventListener("click", () => openDrawer("jam", "Jam Session"));
+  $("btn-auth").addEventListener("click", () => openDrawer("auth", "YouTube Login"));
   $("drawer-close").addEventListener("click", () => {
     $("side-drawer").classList.add("hidden");
     state.drawerMode = null;
@@ -1454,6 +1613,7 @@
   }
 
   setInterval(() => {
+    if (state.isCloud) return;
     if (state.isPlaying) pushStateToBackend();
     if (state.downloads.active.some((j) => ["queued", "downloading", "processing"].includes(j.status))) {
       refreshDownloads(true);
@@ -1496,6 +1656,7 @@
   setVolume(0.85);
   loadLibrary();
   refreshDownloads(false);
+  refreshAuthStatus();
   refreshAdblockStats();
   loadHome();
 })();

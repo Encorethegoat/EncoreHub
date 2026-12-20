@@ -44,6 +44,14 @@ LIBRARY_FILE = APP_DATA_DIR / "library.json"
 SETTINGS_FILE = APP_DATA_DIR / "settings.json"
 DOWNLOADS_FILE = APP_DATA_DIR / "downloads.json"
 DEFAULT_DOWNLOAD_DIR = Path.home() / "Music" / "Bituplayer"
+COOKIES_FILE = APP_DATA_DIR / "cookies.txt"
+RENDER_SECRET_COOKIES = Path("/etc/secrets/cookies.txt")
+IS_CLOUD = bool(
+    os.environ.get("RENDER")
+    or os.environ.get("RENDER_EXTERNAL_URL")
+    or os.environ.get("DYNO")
+    or os.environ.get("FLY_APP_NAME")
+)
 
 app = FastAPI(title="Bituplayer — Pure YouTube Music + Ad Blocker + Local Downloads")
 app.add_middleware(
@@ -143,9 +151,63 @@ def _save_settings(download_dir: str, download_format: str) -> Dict[str, Any]:
         "download_dir": str(p),
         "download_format": download_format if download_format in ("best", "mp3") else "best",
     }
+    # Preserve cookie_browser if set
+    existing = _load_json(SETTINGS_FILE, {})
+    if isinstance(existing, dict) and existing.get("cookie_browser"):
+        payload["cookie_browser"] = existing["cookie_browser"]
     _save_json(SETTINGS_FILE, payload)
     payload["ffmpeg_available"] = shutil.which("ffmpeg") is not None
     return payload
+
+
+def _get_auth_status() -> Dict[str, Any]:
+    if COOKIES_FILE.is_file() and COOKIES_FILE.stat().st_size > 20:
+        return {
+            "authenticated": True,
+            "source": "uploaded",
+            "label": "YT Connected (Cookies)",
+            "cookiefile": str(COOKIES_FILE),
+            "browser": None,
+            "is_cloud": IS_CLOUD,
+        }
+    if RENDER_SECRET_COOKIES.is_file() and RENDER_SECRET_COOKIES.stat().st_size > 20:
+        return {
+            "authenticated": True,
+            "source": "render_secret",
+            "label": "YT Connected (Render Secret)",
+            "cookiefile": str(RENDER_SECRET_COOKIES),
+            "browser": None,
+            "is_cloud": IS_CLOUD,
+        }
+    if not IS_CLOUD:
+        data = _load_json(SETTINGS_FILE, {})
+        if isinstance(data, dict) and data.get("cookie_browser"):
+            b = str(data["cookie_browser"]).lower()
+            return {
+                "authenticated": True,
+                "source": "browser_sync",
+                "label": f"YT Synced ({b.title()})",
+                "cookiefile": None,
+                "browser": b,
+                "is_cloud": IS_CLOUD,
+            }
+    return {
+        "authenticated": False,
+        "source": "none",
+        "label": "YT Login",
+        "cookiefile": None,
+        "browser": None,
+        "is_cloud": IS_CLOUD,
+    }
+
+
+def _apply_auth_to_ydl_opts(ydl_opts: Dict[str, Any]) -> Dict[str, Any]:
+    auth = _get_auth_status()
+    if auth["cookiefile"]:
+        ydl_opts["cookiefile"] = auth["cookiefile"]
+    elif auth["browser"] and not IS_CLOUD:
+        ydl_opts["cookiesfrombrowser"] = (auth["browser"],)
+    return ydl_opts
 
 
 def _load_downloads() -> List[Dict[str, Any]]:
@@ -276,17 +338,85 @@ def _ytdlp_search_sync(query: str, limit: int = 16) -> List[Dict[str, Any]]:
     return results
 
 
-def _resolve_stream_sync(video_id: str) -> Dict[str, Any]:
-    now = time.time()
-    cached = _stream_cache.get(video_id)
-    if cached and cached["expires"] > now:
-        return cached
+PIPED_INSTANCES = [
+    "https://pipedapi.kavin.rocks",
+    "https://pipedapi.adminforge.de",
+    "https://api.piped.yt",
+    "https://pipedapi.r4fo.com",
+]
 
-    if yt_dlp is None:
-        raise RuntimeError("yt-dlp is not installed")
+INVIDIOUS_INSTANCES = [
+    "https://inv.nadeko.net",
+    "https://invidious.nerdvpn.de",
+    "https://yewtu.be",
+]
 
+
+def _resolve_via_public_mirrors_sync(video_id: str) -> Optional[Dict[str, Any]]:
+    """Zero-setup fallback using public Piped / Invidious audio endpoints when cloud IPs hit YouTube bot checks."""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept": "application/json",
+    }
+    with httpx.Client(timeout=5.5, follow_redirects=True) as client:
+        for base in PIPED_INSTANCES:
+            try:
+                r = client.get(f"{base}/streams/{video_id}", headers=headers)
+                if r.status_code == 200:
+                    data = r.json()
+                    streams = data.get("audioStreams") or []
+                    if streams:
+                        streams.sort(
+                            key=lambda s: ("mp4" in (s.get("mimeType") or ""), s.get("bitrate") or 0),
+                            reverse=True,
+                        )
+                        best = streams[0]
+                        u = best.get("url")
+                        if u:
+                            mime = (best.get("mimeType") or "audio/mp4").split(";")[0]
+                            return {
+                                "url": u,
+                                "mime": mime,
+                                "duration": int(data.get("duration") or 0),
+                                "headers": {},
+                                "expires": time.time() + 1800,
+                                "via": "piped",
+                            }
+            except Exception:
+                continue
+
+        for base in INVIDIOUS_INSTANCES:
+            try:
+                r = client.get(f"{base}/api/v1/videos/{video_id}", headers=headers)
+                if r.status_code == 200:
+                    data = r.json()
+                    fmts = [
+                        f for f in (data.get("adaptiveFormats") or [])
+                        if (f.get("type") or "").startswith("audio/") and f.get("url")
+                    ]
+                    if fmts:
+                        fmts.sort(
+                            key=lambda f: ("mp4" in (f.get("type") or ""), int(f.get("bitrate") or 0)),
+                            reverse=True,
+                        )
+                        best = fmts[0]
+                        mime = (best.get("type") or "audio/mp4").split(";")[0]
+                        return {
+                            "url": best["url"],
+                            "mime": mime,
+                            "duration": int(data.get("lengthSeconds") or 0),
+                            "headers": {},
+                            "expires": time.time() + 1800,
+                            "via": "invidious",
+                        }
+            except Exception:
+                continue
+    return None
+
+
+def _extract_ytdlp_single_sync(video_id: str, clients: List[str], use_auth: bool) -> Dict[str, Any]:
     url = f"https://music.youtube.com/watch?v={video_id}"
-    ydl_opts = {
+    ydl_opts: Dict[str, Any] = {
         "format": "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best",
         "quiet": True,
         "no_warnings": True,
@@ -294,8 +424,10 @@ def _resolve_stream_sync(video_id: str) -> Dict[str, Any]:
         "skip_download": True,
         "geo_bypass": True,
         "nocheckcertificate": True,
-        "extractor_args": {"youtube": {"player_client": ["android_music", "android", "web_music"]}},
+        "extractor_args": {"youtube": {"player_client": clients}},
     }
+    if use_auth:
+        _apply_auth_to_ydl_opts(ydl_opts)
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url, download=False)
@@ -314,19 +446,65 @@ def _resolve_stream_sync(video_id: str) -> Dict[str, Any]:
         if not audio_url:
             raise RuntimeError("Could not extract ad-free audio stream")
 
-        ADBLOCK_STATE["ads_blocked"] += 2
-        ADBLOCK_STATE["trackers_stripped"] += 4
-
         mime = "audio/mp4" if ext in ("m4a", "mp4") else ("audio/webm" if ext == "webm" else "audio/mpeg")
-        entry = {
+        return {
             "url": audio_url,
             "mime": mime,
             "duration": int(info.get("duration") or 0),
             "headers": info.get("http_headers") or {},
-            "expires": now + 3600 * 3,
+            "expires": time.time() + 3600 * 3,
+            "via": "yt-dlp",
         }
-        _stream_cache[video_id] = entry
-        return entry
+
+
+def _resolve_stream_sync(video_id: str) -> Dict[str, Any]:
+    now = time.time()
+    cached = _stream_cache.get(video_id)
+    if cached and cached["expires"] > now:
+        return cached
+
+    auth = _get_auth_status()
+    last_err: Optional[Exception] = None
+
+    if yt_dlp is not None:
+        # Tier 1: If user provided cookies or browser sync, try authenticated extraction first
+        if auth["authenticated"]:
+            try:
+                entry = _extract_ytdlp_single_sync(video_id, ["web_music", "android_music", "ios", "tv_embedded"], use_auth=True)
+                ADBLOCK_STATE["ads_blocked"] += 2
+                ADBLOCK_STATE["trackers_stripped"] += 4
+                _stream_cache[video_id] = entry
+                return entry
+            except Exception as e:
+                last_err = e
+
+        # Tier 2: Zero-setup multi-client fallback (iOS & TV embedded often bypass cloud bot checks)
+        client_attempts = [
+            ["ios", "tv_embedded"],
+            ["android_music", "android"],
+            ["mweb", "web_music"],
+        ]
+        for clients in client_attempts:
+            try:
+                entry = _extract_ytdlp_single_sync(video_id, clients, use_auth=False)
+                ADBLOCK_STATE["ads_blocked"] += 2
+                ADBLOCK_STATE["trackers_stripped"] += 4
+                _stream_cache[video_id] = entry
+                return entry
+            except Exception as e:
+                last_err = e
+
+    # Tier 3: Zero-setup public Piped / Invidious audio mirror fallback
+    mirror_entry = _resolve_via_public_mirrors_sync(video_id)
+    if mirror_entry:
+        ADBLOCK_STATE["ads_blocked"] += 2
+        ADBLOCK_STATE["trackers_stripped"] += 4
+        _stream_cache[video_id] = mirror_entry
+        return mirror_entry
+
+    raise RuntimeError(
+        f"YouTube blocked this cloud IP ({last_err}). Open YT Login in the top bar and paste cookies.txt for 100% reliable playback."
+    )
 
 
 # ----------------- Local Download Worker -----------------
@@ -377,8 +555,9 @@ def _run_download_worker(track: Dict[str, Any], target_dir: str, fmt: str) -> No
             "nocheckcertificate": True,
             "overwrites": True,
             "progress_hooks": [progress_hook],
-            "extractor_args": {"youtube": {"player_client": ["android_music", "android", "web_music"]}},
+            "extractor_args": {"youtube": {"player_client": ["ios", "tv_embedded", "android_music", "web_music"]}},
         }
+        _apply_auth_to_ydl_opts(ydl_opts)
         if use_mp3:
             ydl_opts["postprocessors"] = [
                 {
@@ -551,8 +730,10 @@ async def health():
     return {
         "ok": True,
         "engine": "ytmusic-only",
+        "is_cloud": IS_CLOUD,
         "ytmusicapi": YTMusic is not None,
         "yt_dlp": yt_dlp is not None,
+        "auth": _get_auth_status(),
         "adblock": ADBLOCK_STATE,
     }
 
@@ -1653,3 +1834,111 @@ async def import_playlist(body: ImportPlaylistReq):
         "totalFound": res["totalFound"],
         "playlist": pl,
     }
+
+
+# ----------------- In-App YouTube Session / Cookie Login API -----------------
+
+@app.get("/api/auth/status")
+async def auth_status():
+    return _get_auth_status()
+
+
+class CookiesUploadReq(BaseModel):
+    cookies_text: str
+
+
+@app.post("/api/auth/cookies")
+async def save_auth_cookies(body: CookiesUploadReq):
+    txt = (body.cookies_text or "").strip()
+    if len(txt) < 30 or ("youtube.com" not in txt and "google.com" not in txt and "SID" not in txt):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid cookies.txt content. Export cookies from youtube.com in Netscape format.",
+        )
+    if not txt.startswith("# Netscape HTTP Cookie File") and "\t" in txt:
+        txt = "# Netscape HTTP Cookie File\n" + txt
+    COOKIES_FILE.write_text(txt + "\n", encoding="utf-8")
+    _stream_cache.clear()
+    return {"ok": True, "auth": _get_auth_status()}
+
+
+class BrowserSyncReq(BaseModel):
+    browser: str
+
+
+@app.post("/api/auth/browser-sync")
+async def sync_browser_cookies(body: BrowserSyncReq):
+    if IS_CLOUD:
+        raise HTTPException(status_code=400, detail="Browser sync is only available in the local PC app. Paste cookies.txt on Render.")
+    b = (body.browser or "").strip().lower()
+    if b not in ("chrome", "edge", "brave", "firefox", "opera", "vivaldi"):
+        raise HTTPException(status_code=400, detail="Unsupported browser")
+    data = _load_json(SETTINGS_FILE, {})
+    if not isinstance(data, dict):
+        data = {}
+    data["cookie_browser"] = b
+    _save_json(SETTINGS_FILE, data)
+    if COOKIES_FILE.exists():
+        try:
+            COOKIES_FILE.unlink()
+        except Exception:
+            pass
+    _stream_cache.clear()
+    return {"ok": True, "auth": _get_auth_status()}
+
+
+@app.post("/api/auth/logout")
+async def auth_logout():
+    if COOKIES_FILE.exists():
+        try:
+            COOKIES_FILE.unlink()
+        except Exception:
+            pass
+    data = _load_json(SETTINGS_FILE, {})
+    if isinstance(data, dict) and "cookie_browser" in data:
+        data.pop("cookie_browser", None)
+        _save_json(SETTINGS_FILE, data)
+    _stream_cache.clear()
+    return {"ok": True, "auth": _get_auth_status()}
+
+
+# ----------------- Direct Browser / Phone Download Stream (Cloud-Safe) -----------------
+
+@app.get("/api/downloads/direct/{video_id}")
+async def direct_browser_download(video_id: str, title: str = "Track", artist: str = "YouTube Music"):
+    try:
+        info = await asyncio.to_thread(_resolve_stream_sync, video_id)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+    mime = info.get("mime", "audio/mp4")
+    ext = "webm" if "webm" in mime else ("mp3" if "mpeg" in mime else "m4a")
+    safe_name = _safe_filename(f"{artist} - {title}") + f".{ext}"
+
+    headers = {
+        "User-Agent": info.get("headers", {}).get(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        ),
+        "Accept": "*/*",
+    }
+    client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=120.0), follow_redirects=True)
+    req = client.build_request("GET", info["url"], headers=headers)
+    upstream = await client.send(req, stream=True)
+
+    resp_headers = {
+        "Content-Disposition": f'attachment; filename="{safe_name}"',
+        "Content-Type": mime,
+    }
+    if "content-length" in upstream.headers:
+        resp_headers["Content-Length"] = upstream.headers["content-length"]
+
+    async def body_iter():
+        try:
+            async for chunk in upstream.aiter_bytes(chunk_size=65536):
+                yield chunk
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+
+    return StreamingResponse(body_iter(), status_code=upstream.status_code, headers=resp_headers, media_type=mime)

@@ -264,12 +264,13 @@
   async function downloadTrack(t) {
     if (!t) return;
     toast(`Downloading "${t.title}"...`);
-    await fetch("/api/downloads/start", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(t),
-    }).catch(() => {});
-    setTimeout(refreshLibAndDownloads, 2500);
+    const qs = new URLSearchParams({ title: t.title || "Track", artist: t.artist || "YouTube Music" });
+    const a = document.createElement("a");
+    a.href = `/api/downloads/direct/${encodeURIComponent(t.videoId)}?${qs}`;
+    a.download = `${t.artist || "YouTube Music"} - ${t.title || "Track"}.m4a`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
   }
 
   function renderLibTab() {
@@ -521,13 +522,28 @@
     $("m-settings-modal").classList.remove("hidden");
   };
   $("m-settings-close").onclick = () => $("m-settings-modal").classList.add("hidden");
-  $("m-set-save").onclick = () => {
+  $("m-set-save").onclick = async () => {
     st.jam.serverUrl = ($("m-set-server").value || location.origin).trim();
     st.jam.name = ($("m-set-name").value || "Encore").trim();
     localStorage.setItem("bitu_jam_server", st.jam.serverUrl);
     localStorage.setItem("bitu_jam_name", st.jam.name);
+    const ck = ($("m-set-cookies")?.value || "").trim();
+    if (ck) {
+      const r = await fetch("/api/auth/cookies", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cookies_text: ck }),
+      });
+      if (r.ok) {
+        $("m-set-cookies").value = "";
+        toast("Settings + YT cookies saved!");
+      } else {
+        toast("Invalid cookies.txt format");
+      }
+    } else {
+      toast("Settings saved");
+    }
     $("m-settings-modal").classList.add("hidden");
-    toast("Settings saved");
   };
 
   document.querySelectorAll(".mood-item").forEach((btn) => {

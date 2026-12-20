@@ -1478,3 +1478,35 @@ html, body {
   .poster-gallery { grid-template-columns: 1fr; justify-items: center; }
   .poster-flank { display: none; }
 }
+
+/* ---------------- YT Auth / Cookie Login UI ---------------- */
+.dot-auth {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f59e0b;
+}
+.pill-chip.auth-ok {
+  border-color: rgba(34, 197, 94, 0.45);
+  background: rgba(34, 197, 94, 0.14);
+}
+.pill-chip.auth-ok .dot-auth {
+  background: #22c55e;
+  box-shadow: 0 0 8px #22c55e;
+}
+.dl-textarea {
+  width: 100%;
+  min-height: 110px;
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 12px;
+  padding: 9px 10px;
+  color: #fff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  resize: vertical;
+  outline: none;
+  user-select: text;
+  margin-bottom: 8px;
+}
+.dl-textarea:focus { border-color: rgba(255, 255, 255, 0.42); }

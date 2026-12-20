@@ -1,13 +1,9 @@
-# Bituplayer Desktop v5 · Pure YouTube Music + Ad Blocker + Jamming + Playlist Import
+# Bituplayer v7 · Pure YouTube Music + Ad Blocker + Cloud Auto-Fallback + YT Login + Jamming
 
-### Features
-- **Pure YouTube Music + Ad Blocker:** Zero ads, SponsorBlock non-music segment skip, `/api/thumb` cover proxy.
-- **Import Playlists (Spotify & YouTube):** Open **Library** → paste any public **Spotify** or **YouTube / YT Music** playlist URL to import and auto-match tracks on YouTube Music.
-- **Local Downloads:** Pick any save folder (M4A / MP3 320k) and play offline.
-- **Internet-Ready Jamming:** Host/join 6-character synced rooms over LAN or Render (`render.yaml` included).
-- **3 Views + Floating Widget:** Stage (3D Cover Flow), Vinyl Editorial, Waveform Deck, and OBS/Desktop Widget.
-
-### Quick Start
-1. Extract `Bituplayer_Desktop_v5.zip`.
-2. Double-click **`Run_Bituplayer_GUI.bat`** (or build a standalone `.exe` with **`Build_Bituplayer_EXE.bat`**).
-3. To host the backend + `/mobile` UI + Internet Jamming on Render, push this folder to GitHub and connect it to Render.
+### What's New in v7
+- **Zero-Setup Cloud Fallback:** Multi-client `yt-dlp` (`ios`, `tv_embedded`, `android_music`, `mweb`) + automatic public **Piped / Invidious** audio mirror fallback when Render's datacenter IP hits YouTube's bot check.
+- **In-App YT Login (`YT Login` button):**
+  - **On Render / Cloud:** Upload or paste `cookies.txt` once directly in the app (or add a Render Secret File named `cookies.txt` at `/etc/secrets/cookies.txt` so it persists across restarts).
+  - **On PC:** 1-click **Browser Cookie Sync** (Chrome, Edge, Brave, Firefox).
+- **Cloud-Safe Downloads:** On Render and Android/Mobile, clicking Download saves the audio file straight to your device's Downloads folder (`/api/downloads/direct/{videoId}`). Locally on PC, it uses your custom folder picker and offline disk playback.
+- **Zero Render Log Spam:** Desktop widget polling automatically disables in cloud mode.
