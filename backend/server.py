@@ -17,7 +17,8 @@ import random
 import string
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from collections import OrderedDict
+from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -69,6 +70,234 @@ if (WEB_DIR / "assets").exists():
 _ytm_client: Optional[Any] = None
 _stream_cache: Dict[str, Dict[str, Any]] = {}
 _thumb_cache: Dict[str, tuple] = {}
+_prefetch_inflight: set = set()
+_shared_http: Optional[httpx.AsyncClient] = None
+_media_http: Optional[httpx.AsyncClient] = None
+
+# Disk-backed progressive playback cache (250 MB LRU — keeps RAM flat & makes Next/Skip ~1-5ms)
+STREAM_CACHE_DIR = APP_DATA_DIR / "stream_cache"
+STREAM_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+MAX_STREAM_CACHE_BYTES = 250 * 1024 * 1024
+_bg_cache_sem = threading.Semaphore(2)
+_cache_dl_locks: Dict[str, threading.Lock] = {}
+_cache_map_lock = threading.Lock()
+_disk_cache_inflight: set = set()
+_disk_inflight_lock = threading.Lock()
+
+# Proxy circuit breaker: if HTTP/1.1 proxy hits 2 consecutive errors against YouTube CDN,
+# route straight to the bulletproof yt-dlp cache engine for 15 min (zero wasted wait per click).
+_proxy_fail_streak = 0
+_proxy_circuit_until = 0.0
+_proxy_cb_lock = threading.Lock()
+
+# Warm singleton YoutubeDL pool (rebuilt automatically on any extraction error)
+_ydl_pool: Dict[str, Any] = {}
+_ydl_locks: Dict[str, threading.Lock] = {
+    "guest": threading.Lock(),
+    "auth": threading.Lock(),
+}
+_resolve_inflight_locks: Dict[str, threading.Lock] = {}
+_resolve_map_lock = threading.Lock()
+
+
+def _log_stream(msg: str) -> None:
+    try:
+        print(f"[stream] {msg}", flush=True)
+    except Exception:
+        pass
+
+
+def _parse_url_expire(url: str, default_ttl: int = 3600 * 3, margin: int = 120) -> float:
+    try:
+        qs = parse_qs(urlparse(url).query)
+        exp_vals = qs.get("expire")
+        if exp_vals and exp_vals[0].isdigit():
+            return float(int(exp_vals[0]) - margin)
+    except Exception:
+        pass
+    return time.time() + default_ttl
+
+
+def _mime_for_ext(ext: str) -> str:
+    e = (ext or "").lstrip(".").lower()
+    if e in ("m4a", "mp4", "aac"):
+        return "audio/mp4"
+    if e in ("webm", "opus"):
+        return "audio/webm"
+    if e == "ogg":
+        return "audio/ogg"
+    if e == "mp3":
+        return "audio/mpeg"
+    return "audio/mp4"
+
+
+def _proxy_is_open() -> bool:
+    with _proxy_cb_lock:
+        return time.time() < _proxy_circuit_until
+
+
+def _proxy_record_success() -> None:
+    global _proxy_fail_streak, _proxy_circuit_until
+    with _proxy_cb_lock:
+        _proxy_fail_streak = 0
+        _proxy_circuit_until = 0.0
+
+
+def _proxy_record_failure(reason: str) -> None:
+    global _proxy_fail_streak, _proxy_circuit_until
+    with _proxy_cb_lock:
+        _proxy_fail_streak += 1
+        if _proxy_fail_streak >= 2:
+            _proxy_circuit_until = time.time() + 900.0
+            _log_stream(f"proxy circuit OPEN for 15m (auto yt-dlp cache mode): {reason}")
+        else:
+            _log_stream(f"proxy error ({_proxy_fail_streak}/2): {reason}")
+
+
+def _invalidate_stream_and_ydl() -> None:
+    _stream_cache.clear()
+    for key in ("guest", "auth"):
+        with _ydl_locks[key]:
+            old = _ydl_pool.pop(key, None)
+            if old is not None:
+                try:
+                    old.close()
+                except Exception:
+                    pass
+    _proxy_record_success()
+
+
+def _get_video_lock(video_id: str) -> threading.Lock:
+    with _resolve_map_lock:
+        lk = _resolve_inflight_locks.get(video_id)
+        if lk is None:
+            lk = threading.Lock()
+            if len(_resolve_inflight_locks) > 256:
+                _resolve_inflight_locks.clear()
+            _resolve_inflight_locks[video_id] = lk
+        return lk
+
+
+def _get_cache_lock(video_id: str) -> threading.Lock:
+    with _cache_map_lock:
+        lk = _cache_dl_locks.get(video_id)
+        if lk is None:
+            lk = threading.Lock()
+            if len(_cache_dl_locks) > 256:
+                _cache_dl_locks.clear()
+            _cache_dl_locks[video_id] = lk
+        return lk
+
+
+def _find_downloaded_file(video_id: str) -> Optional[Path]:
+    try:
+        items = _load_downloads()
+        for it in items:
+            if it.get("videoId") == video_id and it.get("filepath"):
+                p = Path(it["filepath"])
+                if p.is_file() and p.stat().st_size > 8192:
+                    return p
+    except Exception:
+        pass
+    return None
+
+
+def _find_stream_cache_file(video_id: str) -> Optional[Path]:
+    safe_vid = re.sub(r"[^a-zA-Z0-9_-]", "", video_id or "")
+    if not safe_vid:
+        return None
+    for ext in ("m4a", "webm", "opus", "mp4", "mp3", "ogg"):
+        p = STREAM_CACHE_DIR / f"{safe_vid}.{ext}"
+        try:
+            if p.is_file() and p.stat().st_size > 8192:
+                # Touch mtime for LRU tracking
+                try:
+                    os.utime(p, None)
+                except Exception:
+                    pass
+                return p
+        except Exception:
+            continue
+    return None
+
+
+def _stream_cache_stats() -> Dict[str, Any]:
+    total = 0
+    count = 0
+    try:
+        for p in STREAM_CACHE_DIR.iterdir():
+            if p.is_file() and not p.name.endswith((".part", ".ytdl", ".tmp")):
+                total += p.stat().st_size
+                count += 1
+    except Exception:
+        pass
+    return {"files": count, "mb": round(total / (1024 * 1024), 1)}
+
+
+def _prune_stream_cache(keep_video_id: str = "") -> None:
+    try:
+        now = time.time()
+        entries = []
+        total = 0
+        for p in STREAM_CACHE_DIR.iterdir():
+            if not p.is_file():
+                continue
+            if p.name.endswith((".part", ".ytdl", ".tmp")):
+                # Clean stale partial downloads older than 10 minutes
+                try:
+                    if now - p.stat().st_mtime > 600:
+                        p.unlink(missing_ok=True)
+                except Exception:
+                    pass
+                continue
+            st = p.stat()
+            total += st.st_size
+            entries.append((st.st_mtime, st.st_size, p))
+        if total <= MAX_STREAM_CACHE_BYTES:
+            return
+        entries.sort(key=lambda x: x[0])  # oldest first
+        safe_keep = re.sub(r"[^a-zA-Z0-9_-]", "", keep_video_id or "")
+        for idx, (mt, sz, p) in enumerate(entries):
+            if total <= MAX_STREAM_CACHE_BYTES:
+                break
+            # Never evict the 3 newest files, files touched in last 30s, or the active video
+            if idx >= len(entries) - 3 or (now - mt) < 30 or (safe_keep and p.stem == safe_keep):
+                continue
+            try:
+                p.unlink(missing_ok=True)
+                total -= sz
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+def get_http_client() -> httpx.AsyncClient:
+    """Shared HTTP/2 client for fast metadata / lyrics / SponsorBlock / mirror APIs."""
+    global _shared_http
+    if _shared_http is None or _shared_http.is_closed:
+        _shared_http = httpx.AsyncClient(
+            http2=True,
+            timeout=httpx.Timeout(12.0, read=25.0),
+            limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+            follow_redirects=True,
+        )
+    return _shared_http
+
+
+def get_media_http_client() -> httpx.AsyncClient:
+    """Dedicated HTTP/1.1 client for googlevideo.com media streaming (avoids HTTP/2 stalls/PROTOCOL_ERRORs)."""
+    global _media_http
+    if _media_http is None or _media_http.is_closed:
+        _media_http = httpx.AsyncClient(
+            http2=False,
+            timeout=httpx.Timeout(connect=6.0, read=20.0, write=10.0, pool=6.0),
+            limits=httpx.Limits(max_connections=24, max_keepalive_connections=12),
+            follow_redirects=True,
+        )
+    return _media_http
+
+
 _sponsorblock_cache: Dict[str, List[Dict[str, float]]] = {}
 _home_cache: Dict[str, Any] = {"ts": 0.0, "data": None}
 _widget_launcher_cb = None
@@ -352,71 +581,121 @@ INVIDIOUS_INSTANCES = [
 ]
 
 
-def _resolve_via_public_mirrors_sync(video_id: str) -> Optional[Dict[str, Any]]:
-    """Zero-setup fallback using public Piped / Invidious audio endpoints when cloud IPs hit YouTube bot checks."""
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "Accept": "application/json",
-    }
-    with httpx.Client(timeout=5.5, follow_redirects=True) as client:
-        for base in PIPED_INSTANCES:
-            try:
-                r = client.get(f"{base}/streams/{video_id}", headers=headers)
-                if r.status_code == 200:
-                    data = r.json()
-                    streams = data.get("audioStreams") or []
-                    if streams:
-                        streams.sort(
-                            key=lambda s: ("mp4" in (s.get("mimeType") or ""), s.get("bitrate") or 0),
-                            reverse=True,
-                        )
-                        best = streams[0]
-                        u = best.get("url")
-                        if u:
-                            mime = (best.get("mimeType") or "audio/mp4").split(";")[0]
-                            return {
-                                "url": u,
-                                "mime": mime,
-                                "duration": int(data.get("duration") or 0),
-                                "headers": {},
-                                "expires": time.time() + 1800,
-                                "via": "piped",
-                            }
-            except Exception:
-                continue
-
-        for base in INVIDIOUS_INSTANCES:
-            try:
-                r = client.get(f"{base}/api/v1/videos/{video_id}", headers=headers)
-                if r.status_code == 200:
-                    data = r.json()
-                    fmts = [
-                        f for f in (data.get("adaptiveFormats") or [])
-                        if (f.get("type") or "").startswith("audio/") and f.get("url")
-                    ]
-                    if fmts:
-                        fmts.sort(
-                            key=lambda f: ("mp4" in (f.get("type") or ""), int(f.get("bitrate") or 0)),
-                            reverse=True,
-                        )
-                        best = fmts[0]
-                        mime = (best.get("type") or "audio/mp4").split(";")[0]
-                        return {
-                            "url": best["url"],
-                            "mime": mime,
-                            "duration": int(data.get("lengthSeconds") or 0),
-                            "headers": {},
-                            "expires": time.time() + 1800,
-                            "via": "invidious",
-                        }
-            except Exception:
-                continue
-    return None
+async def _fetch_piped_mirror(client: httpx.AsyncClient, base: str, video_id: str) -> Optional[Dict[str, Any]]:
+    try:
+        r = await client.get(
+            f"{base}/streams/{video_id}",
+            timeout=4.0,
+            headers={"Accept": "application/json"},
+        )
+        if r.status_code != 200:
+            return None
+        data = r.json()
+        streams = data.get("audioStreams") or []
+        if not streams:
+            return None
+        streams.sort(
+            key=lambda s: (
+                "mp4" in (s.get("mimeType") or "").lower() or "m4a" in (s.get("mimeType") or "").lower(),
+                s.get("bitrate") or 0,
+            ),
+            reverse=True,
+        )
+        best = streams[0]
+        u = best.get("url")
+        if not u:
+            return None
+        mime = (best.get("mimeType") or "audio/mp4").split(";")[0]
+        return {
+            "url": u,
+            "mime": mime,
+            "ext": "webm" if "webm" in mime else "m4a",
+            "duration": int(data.get("duration") or 0),
+            "headers": {},
+            "expires": _parse_url_expire(u, default_ttl=1800),
+            "via": "piped",
+            "used_auth": False,
+        }
+    except Exception:
+        return None
 
 
-def _extract_ytdlp_single_sync(video_id: str, clients: List[str], use_auth: bool) -> Dict[str, Any]:
-    url = f"https://music.youtube.com/watch?v={video_id}"
-    ydl_opts: Dict[str, Any] = {
+async def _fetch_invidious_mirror(client: httpx.AsyncClient, base: str, video_id: str) -> Optional[Dict[str, Any]]:
+    try:
+        r = await client.get(
+            f"{base}/api/v1/videos/{video_id}",
+            timeout=4.0,
+            headers={"Accept": "application/json"},
+        )
+        if r.status_code != 200:
+            return None
+        data = r.json()
+        fmts = [
+            f for f in (data.get("adaptiveFormats") or [])
+            if (f.get("type") or "").startswith("audio/") and f.get("url")
+        ]
+        if not fmts:
+            return None
+        fmts.sort(
+            key=lambda f: (
+                "mp4" in (f.get("type") or "").lower(),
+                int(f.get("bitrate") or 0),
+            ),
+            reverse=True,
+        )
+        best = fmts[0]
+        u = best["url"]
+        mime = (best.get("type") or "audio/mp4").split(";")[0]
+        return {
+            "url": u,
+            "mime": mime,
+            "ext": "webm" if "webm" in mime else "m4a",
+            "duration": int(data.get("lengthSeconds") or 0),
+            "headers": {},
+            "expires": _parse_url_expire(u, default_ttl=1800),
+            "via": "invidious",
+            "used_auth": False,
+        }
+    except Exception:
+        return None
+
+
+async def _resolve_via_public_mirrors_async(video_id: str) -> Optional[Dict[str, Any]]:
+    """Parallel race across Piped & Invidious mirrors — returns the fastest valid audio URL."""
+    client = get_http_client()
+    tasks = [
+        asyncio.create_task(_fetch_piped_mirror(client, base, video_id))
+        for base in PIPED_INSTANCES
+    ] + [
+        asyncio.create_task(_fetch_invidious_mirror(client, base, video_id))
+        for base in INVIDIOUS_INSTANCES
+    ]
+    pending = set(tasks)
+    winner: Optional[Dict[str, Any]] = None
+    try:
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for t in done:
+                try:
+                    res = t.result()
+                except Exception:
+                    res = None
+                if res:
+                    winner = res
+                    break
+            if winner is not None:
+                break
+    finally:
+        for p in pending:
+            p.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+    return winner
+
+
+def _build_ydl_opts(use_auth: bool, minimal: bool = False, player_clients: Optional[List[str]] = None) -> Dict[str, Any]:
+    # Exact same preferred audio format string that already works reliably in Downloads (m4a AAC-LC plays everywhere in WebView2!)
+    opts: Dict[str, Any] = {
         "format": "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best",
         "quiet": True,
         "no_warnings": True,
@@ -424,78 +703,157 @@ def _extract_ytdlp_single_sync(video_id: str, clients: List[str], use_auth: bool
         "skip_download": True,
         "geo_bypass": True,
         "nocheckcertificate": True,
-        "extractor_args": {"youtube": {"player_client": clients}},
+        "socket_timeout": 10,
     }
+    if not minimal:
+        yt_args: Dict[str, Any] = {"skip": ["translated_subs"]}
+        if player_clients:
+            yt_args["player_client"] = player_clients
+        opts["extractor_args"] = {"youtube": yt_args}
     if use_auth:
-        _apply_auth_to_ydl_opts(ydl_opts)
+        _apply_auth_to_ydl_opts(opts)
+    return opts
 
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+
+def _get_ydl(use_auth: bool) -> Any:
+    key = "auth" if use_auth else "guest"
+    ydl = _ydl_pool.get(key)
+    if ydl is None:
+        ydl = yt_dlp.YoutubeDL(_build_ydl_opts(use_auth=use_auth, minimal=False))
+        _ydl_pool[key] = ydl
+    return ydl
+
+
+def _parse_ytdlp_info(info: Dict[str, Any], used_auth: bool) -> Dict[str, Any]:
+    audio_url = info.get("url")
+    ext = (info.get("ext") or "m4a").lower()
+    req_headers = dict(info.get("http_headers") or {})
+
+    if not audio_url and info.get("formats"):
+        audio_fmts = [f for f in info["formats"] if f.get("acodec") != "none" and f.get("url")]
+        # Prefer pure audio-only m4a (universal WebView2 playback), then webm, then highest bitrate
+        audio_fmts.sort(
+            key=lambda f: (
+                f.get("vcodec") == "none",
+                (f.get("ext") or "").lower() == "m4a",
+                (f.get("ext") or "").lower() == "webm",
+                f.get("abr") or f.get("tbr") or 0,
+            ),
+            reverse=True,
+        )
+        if audio_fmts:
+            chosen = audio_fmts[0]
+            audio_url = chosen["url"]
+            ext = (chosen.get("ext") or "m4a").lower()
+            if chosen.get("http_headers"):
+                req_headers.update(chosen["http_headers"])
+    if not audio_url:
+        raise RuntimeError("Could not extract ad-free audio stream")
+
+    mime = _mime_for_ext(ext)
+    return {
+        "url": audio_url,
+        "mime": mime,
+        "ext": ext,
+        "duration": int(info.get("duration") or 0),
+        "headers": req_headers,
+        "expires": _parse_url_expire(audio_url, default_ttl=3600 * 3),
+        "via": "yt-dlp",
+        "used_auth": used_auth,
+    }
+
+
+def _extract_ytdlp_warm_sync(video_id: str, use_auth: bool) -> Dict[str, Any]:
+    key = "auth" if use_auth else "guest"
+    lock = _ydl_locks[key]
+    url = f"https://music.youtube.com/watch?v={video_id}"
+    with lock:
+        ydl = _get_ydl(use_auth=use_auth)
+        try:
+            info = ydl.extract_info(url, download=False)
+        except Exception:
+            old = _ydl_pool.pop(key, None)
+            if old is not None:
+                try:
+                    old.close()
+                except Exception:
+                    pass
+            # Retry with a fresh minimal YoutubeDL (exact parity with Downloads)
+            with yt_dlp.YoutubeDL(_build_ydl_opts(use_auth=use_auth, minimal=True)) as fresh_ydl:
+                info = fresh_ydl.extract_info(url, download=False)
+    return _parse_ytdlp_info(info, used_auth=use_auth)
+
+
+def _extract_ytdlp_fresh_sync(video_id: str, use_auth: bool, player_clients: Optional[List[str]] = None) -> Dict[str, Any]:
+    url = f"https://music.youtube.com/watch?v={video_id}"
+    opts = _build_ydl_opts(use_auth=use_auth, minimal=(player_clients is None), player_clients=player_clients)
+    with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=False)
-        audio_url = info.get("url")
-        if not audio_url and info.get("formats"):
-            audio_fmts = [f for f in info["formats"] if f.get("acodec") != "none" and f.get("url")]
-            audio_fmts.sort(key=lambda f: (f.get("vcodec") == "none", f.get("abr") or 0), reverse=True)
-            if audio_fmts:
-                audio_url = audio_fmts[0]["url"]
-                ext = audio_fmts[0].get("ext", "m4a")
-            else:
-                ext = "m4a"
-        else:
-            ext = info.get("ext", "m4a")
-
-        if not audio_url:
-            raise RuntimeError("Could not extract ad-free audio stream")
-
-        mime = "audio/mp4" if ext in ("m4a", "mp4") else ("audio/webm" if ext == "webm" else "audio/mpeg")
-        return {
-            "url": audio_url,
-            "mime": mime,
-            "duration": int(info.get("duration") or 0),
-            "headers": info.get("http_headers") or {},
-            "expires": time.time() + 3600 * 3,
-            "via": "yt-dlp",
-        }
+    return _parse_ytdlp_info(info, used_auth=use_auth)
 
 
-def _resolve_stream_sync(video_id: str) -> Dict[str, Any]:
+def _resolve_stream_ytdlp_sync(video_id: str) -> tuple:
+    now = time.time()
+    cached = _stream_cache.get(video_id)
+    if cached and cached["expires"] > now:
+        return cached, None
+
+    vlock = _get_video_lock(video_id)
+    with vlock:
+        cached = _stream_cache.get(video_id)
+        if cached and cached["expires"] > time.time():
+            return cached, None
+
+        auth = _get_auth_status()
+        last_err: Optional[Exception] = None
+
+        if yt_dlp is not None:
+            # Tier 1: Authenticated warm YoutubeDL (only if cookies/auth configured)
+            if auth["authenticated"]:
+                try:
+                    entry = _extract_ytdlp_warm_sync(video_id, use_auth=True)
+                    ADBLOCK_STATE["ads_blocked"] += 2
+                    ADBLOCK_STATE["trackers_stripped"] += 4
+                    _stream_cache[video_id] = entry
+                    return entry, None
+                except Exception as e:
+                    last_err = e
+
+            # Tier 2: Unauthenticated warm YoutubeDL (default clients, m4a-first matching Downloads)
+            try:
+                entry = _extract_ytdlp_warm_sync(video_id, use_auth=False)
+                ADBLOCK_STATE["ads_blocked"] += 2
+                ADBLOCK_STATE["trackers_stripped"] += 4
+                _stream_cache[video_id] = entry
+                return entry, None
+            except Exception as e:
+                last_err = e
+
+            # Tier 3: Fresh minimal extraction with alternate live 2026 clients
+            for clients in (["web_safari", "web_embedded"], ["tv_simply", "android_music"]):
+                try:
+                    entry = _extract_ytdlp_fresh_sync(video_id, use_auth=False, player_clients=clients)
+                    ADBLOCK_STATE["ads_blocked"] += 2
+                    ADBLOCK_STATE["trackers_stripped"] += 4
+                    _stream_cache[video_id] = entry
+                    return entry, None
+                except Exception as e:
+                    last_err = e
+
+        return None, last_err
+
+
+async def _resolve_stream_async(video_id: str) -> Dict[str, Any]:
     now = time.time()
     cached = _stream_cache.get(video_id)
     if cached and cached["expires"] > now:
         return cached
 
-    auth = _get_auth_status()
-    last_err: Optional[Exception] = None
+    entry, last_err = await asyncio.to_thread(_resolve_stream_ytdlp_sync, video_id)
+    if entry is not None:
+        return entry
 
-    if yt_dlp is not None:
-        # Tier 1: If user provided cookies or browser sync, try authenticated extraction first
-        if auth["authenticated"]:
-            try:
-                entry = _extract_ytdlp_single_sync(video_id, ["web_music", "android_music", "ios", "tv_embedded"], use_auth=True)
-                ADBLOCK_STATE["ads_blocked"] += 2
-                ADBLOCK_STATE["trackers_stripped"] += 4
-                _stream_cache[video_id] = entry
-                return entry
-            except Exception as e:
-                last_err = e
-
-        # Tier 2: Zero-setup multi-client fallback (iOS & TV embedded often bypass cloud bot checks)
-        client_attempts = [
-            ["ios", "tv_embedded"],
-            ["android_music", "android"],
-            ["mweb", "web_music"],
-        ]
-        for clients in client_attempts:
-            try:
-                entry = _extract_ytdlp_single_sync(video_id, clients, use_auth=False)
-                ADBLOCK_STATE["ads_blocked"] += 2
-                ADBLOCK_STATE["trackers_stripped"] += 4
-                _stream_cache[video_id] = entry
-                return entry
-            except Exception as e:
-                last_err = e
-
-    # Tier 3: Zero-setup public Piped / Invidious audio mirror fallback
-    mirror_entry = _resolve_via_public_mirrors_sync(video_id)
+    mirror_entry = await _resolve_via_public_mirrors_async(video_id)
     if mirror_entry:
         ADBLOCK_STATE["ads_blocked"] += 2
         ADBLOCK_STATE["trackers_stripped"] += 4
@@ -503,8 +861,146 @@ def _resolve_stream_sync(video_id: str) -> Dict[str, Any]:
         return mirror_entry
 
     raise RuntimeError(
-        f"YouTube blocked this cloud IP ({last_err}). Open YT Login in the top bar and paste cookies.txt for 100% reliable playback."
+        f"YouTube blocked this IP ({last_err}). Open YT Login in the top bar and paste cookies.txt for reliable playback."
     )
+
+
+def _resolve_stream_sync(video_id: str) -> Dict[str, Any]:
+    entry, last_err = _resolve_stream_ytdlp_sync(video_id)
+    if entry is not None:
+        return entry
+    try:
+        loop = asyncio.new_event_loop()
+        try:
+            mirror_entry = loop.run_until_complete(_resolve_via_public_mirrors_async(video_id))
+        finally:
+            loop.close()
+        if mirror_entry:
+            ADBLOCK_STATE["ads_blocked"] += 2
+            ADBLOCK_STATE["trackers_stripped"] += 4
+            _stream_cache[video_id] = mirror_entry
+            return mirror_entry
+    except Exception:
+        pass
+    raise RuntimeError(
+        f"YouTube blocked this IP ({last_err}). Open YT Login in the top bar and paste cookies.txt for reliable playback."
+    )
+
+
+def _download_to_stream_cache_sync(video_id: str, background: bool = False) -> Path:
+    """Bulletproof yt-dlp download into disk stream_cache/ (EXACT same engine as working Downloads!)."""
+    existing = _find_downloaded_file(video_id) or _find_stream_cache_file(video_id)
+    if existing:
+        return existing
+
+    if yt_dlp is None:
+        raise RuntimeError("yt-dlp is not installed")
+
+    safe_vid = re.sub(r"[^a-zA-Z0-9_-]", "", video_id or "")
+    if not safe_vid:
+        raise RuntimeError("Invalid videoId")
+
+    acquired_bg = False
+    if background:
+        acquired_bg = _bg_cache_sem.acquire(blocking=False)
+        if not acquired_bg:
+            raise RuntimeError("Background cache busy")
+
+    try:
+        clk = _get_cache_lock(safe_vid)
+        with clk:
+            existing = _find_downloaded_file(safe_vid) or _find_stream_cache_file(safe_vid)
+            if existing:
+                return existing
+
+            STREAM_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            outtmpl = str(STREAM_CACHE_DIR / f"{safe_vid}.%(ext)s")
+
+            ydl_opts: Dict[str, Any] = {
+                "format": "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best",
+                "outtmpl": outtmpl,
+                "quiet": True,
+                "no_warnings": True,
+                "noplaylist": True,
+                "geo_bypass": True,
+                "nocheckcertificate": True,
+                "overwrites": True,
+                "concurrent_fragment_downloads": 4,
+                "buffersize": 65536,
+                "http_chunk_size": 1048576,  # 1 MB chunks keep YouTube CDN fast & unthrottled
+                "socket_timeout": 12,
+                "retries": 2,
+            }
+            _apply_auth_to_ydl_opts(ydl_opts)
+
+            url = f"https://music.youtube.com/watch?v={safe_vid}"
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+                final_path = None
+                req_dls = info.get("requested_downloads") or []
+                if req_dls and req_dls[0].get("filepath"):
+                    final_path = req_dls[0]["filepath"]
+                if not final_path:
+                    final_path = ydl.prepare_filename(info)
+
+            final_p = Path(final_path)
+            if not final_p.is_file() or final_p.stat().st_size <= 8192:
+                found = _find_stream_cache_file(safe_vid)
+                if found:
+                    final_p = found
+                else:
+                    raise RuntimeError("Cached audio file missing or empty after yt-dlp download")
+
+            ADBLOCK_STATE["ads_blocked"] += 2
+            ADBLOCK_STATE["trackers_stripped"] += 4
+            _log_stream(f"cached {safe_vid} -> {final_p.name} ({final_p.stat().st_size // 1024} KB)")
+            _prune_stream_cache(keep_video_id=safe_vid)
+            return final_p
+    finally:
+        if acquired_bg:
+            _bg_cache_sem.release()
+
+
+def _schedule_bg_cache(video_id: str) -> None:
+    if IS_CLOUD:
+        return
+    if _find_downloaded_file(video_id) or _find_stream_cache_file(video_id):
+        return
+    with _disk_inflight_lock:
+        if video_id in _disk_cache_inflight:
+            return
+        _disk_cache_inflight.add(video_id)
+
+    def _run():
+        try:
+            _download_to_stream_cache_sync(video_id, background=True)
+        except Exception as e:
+            _log_stream(f"bg-cache skipped for {video_id}: {e}")
+        finally:
+            with _disk_inflight_lock:
+                _disk_cache_inflight.discard(video_id)
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
+def _build_upstream_media_headers(info: Dict[str, Any], range_hdr: Optional[str]) -> Dict[str, str]:
+    raw = info.get("headers") or {}
+    headers: Dict[str, str] = {}
+    for k, v in raw.items():
+        kl = k.lower()
+        # Drop Accept-Encoding so byte ranges match raw media bytes 1:1
+        if kl in ("host", "content-length", "accept-encoding", "connection"):
+            continue
+        headers[k] = str(v)
+    headers.setdefault(
+        "User-Agent",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    )
+    headers.setdefault("Accept", "*/*")
+    headers["Accept-Encoding"] = "identity"
+    if range_hdr:
+        headers["Range"] = range_hdr
+    return headers
 
 
 # ----------------- Local Download Worker -----------------
@@ -528,6 +1024,35 @@ def _run_download_worker(track: Dict[str, Any], target_dir: str, fmt: str) -> No
 
         has_ffmpeg = shutil.which("ffmpeg") is not None
         use_mp3 = (fmt == "mp3" and has_ffmpeg)
+
+        # Fast-path: If already in local stream_cache, copy (or ffmpeg-convert) in milliseconds!
+        cached_src = _find_stream_cache_file(vid)
+        final_p: Optional[Path] = None
+        duration_val = track.get("duration") or 0
+
+        if cached_src is not None and cached_src.is_file():
+            try:
+                with _dl_lock:
+                    DOWNLOAD_JOBS[vid]["status"] = "processing"
+                    DOWNLOAD_JOBS[vid]["progress"] = 80.0
+                if use_mp3:
+                    dest = out_dir / f"{base_name}.mp3"
+                    proc = subprocess.run(
+                        ["ffmpeg", "-y", "-i", str(cached_src), "-vn", "-ab", "320k", str(dest)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=60,
+                    )
+                    if proc.returncode == 0 and dest.is_file() and dest.stat().st_size > 4096:
+                        final_p = dest
+                else:
+                    dest = out_dir / f"{base_name}{cached_src.suffix}"
+                    shutil.copy2(cached_src, dest)
+                    if dest.is_file() and dest.stat().st_size > 4096:
+                        final_p = dest
+            except Exception as ce:
+                _log_stream(f"cache copy fallback to yt-dlp for {vid}: {ce}")
+                final_p = None
 
         def progress_hook(d: Dict[str, Any]) -> None:
             st = d.get("status")
@@ -555,7 +1080,9 @@ def _run_download_worker(track: Dict[str, Any], target_dir: str, fmt: str) -> No
             "nocheckcertificate": True,
             "overwrites": True,
             "progress_hooks": [progress_hook],
-            "extractor_args": {"youtube": {"player_client": ["ios", "tv_embedded", "android_music", "web_music"]}},
+            "concurrent_fragment_downloads": 4,
+            "http_chunk_size": 1048576,
+            "extractor_args": {"youtube": {"skip": ["translated_subs"]}},
         }
         _apply_auth_to_ydl_opts(ydl_opts)
         if use_mp3:
@@ -567,19 +1094,20 @@ def _run_download_worker(track: Dict[str, Any], target_dir: str, fmt: str) -> No
                 }
             ]
 
-        url = f"https://music.youtube.com/watch?v={vid}"
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-            final_path = None
-            req_dls = info.get("requested_downloads") or []
-            if req_dls and req_dls[0].get("filepath"):
-                final_path = req_dls[0]["filepath"]
-            if not final_path:
-                final_path = ydl.prepare_filename(info)
-                if use_mp3:
-                    final_path = str(Path(final_path).with_suffix(".mp3"))
-
-        final_p = Path(final_path)
+        if final_p is None:
+            url = f"https://music.youtube.com/watch?v={vid}"
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+                duration_val = duration_val or int(info.get("duration") or 0)
+                final_path = None
+                req_dls = info.get("requested_downloads") or []
+                if req_dls and req_dls[0].get("filepath"):
+                    final_path = req_dls[0]["filepath"]
+                if not final_path:
+                    final_path = ydl.prepare_filename(info)
+                    if use_mp3:
+                        final_path = str(Path(final_path).with_suffix(".mp3"))
+            final_p = Path(final_path)
         size_bytes = final_p.stat().st_size if final_p.exists() else 0
 
         record = {
@@ -587,7 +1115,7 @@ def _run_download_worker(track: Dict[str, Any], target_dir: str, fmt: str) -> No
             "title": title,
             "artist": artist,
             "album": track.get("album") or "",
-            "duration": track.get("duration") or int(info.get("duration") or 0),
+            "duration": duration_val,
             "year": track.get("year") or "",
             "thumbnail": track.get("thumbnail") or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
             "filepath": str(final_p),
@@ -709,7 +1237,7 @@ async def proxy_thumb(url: str = "", vid: str = ""):
                 r = await client.get(cand, headers=headers)
                 if r.status_code == 200 and r.content and len(r.content) > 500:
                     ctype = r.headers.get("content-type", "image/jpeg").split(";")[0]
-                    if len(_thumb_cache) > 400:
+                    if len(_thumb_cache) > 80:
                         _thumb_cache.clear()
                     _thumb_cache[cache_key] = (r.content, ctype)
                     return Response(content=r.content, media_type=ctype, headers={"Cache-Control": "public, max-age=86400"})
@@ -735,6 +1263,8 @@ async def health():
         "yt_dlp": yt_dlp is not None,
         "auth": _get_auth_status(),
         "adblock": ADBLOCK_STATE,
+        "stream_cache": _stream_cache_stats(),
+        "proxy_circuit_open": _proxy_is_open(),
     }
 
 
@@ -1174,58 +1704,118 @@ async def sponsorblock_segments(video_id: str):
 # ----------------- Ad-Free Direct Audio Stream Proxy -----------------
 
 @app.get("/api/stream/{video_id}")
-async def stream_audio(video_id: str, request: Request):
-    try:
-        info = await asyncio.to_thread(_resolve_stream_sync, video_id)
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Stream resolve failed: {e}")
+async def stream_audio(video_id: str, request: Request, proxy: int = 0, cache: int = 0):
+    # 1. Local Downloads folder (~1 ms, full HTTP 206 seeking)
+    dl_file = _find_downloaded_file(video_id)
+    if dl_file is not None:
+        return FileResponse(
+            str(dl_file),
+            media_type=_mime_for_ext(dl_file.suffix),
+            headers={"Cache-Control": "public, max-age=3600", "X-Bituplayer-Via": "local-download"},
+        )
 
-    headers = {
-        "User-Agent": info["headers"].get(
-            "User-Agent",
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        ),
-        "Accept": "*/*",
-    }
+    # 2. Local SSD stream_cache (~1 ms, full HTTP 206 seeking — warmed automatically for Next/Skip!)
+    cached_file = _find_stream_cache_file(video_id)
+    if cached_file is not None:
+        return FileResponse(
+            str(cached_file),
+            media_type=_mime_for_ext(cached_file.suffix),
+            headers={"Cache-Control": "public, max-age=3600", "X-Bituplayer-Via": "disk-cache"},
+        )
+
+    # 3. Bulletproof yt-dlp cache mode (explicit ?cache=1 OR proxy circuit-breaker tripped)
+    if (not IS_CLOUD) and (cache or _proxy_is_open()):
+        try:
+            fp = await asyncio.to_thread(_download_to_stream_cache_sync, video_id, False)
+            return FileResponse(
+                str(fp),
+                media_type=_mime_for_ext(fp.suffix),
+                headers={"Cache-Control": "public, max-age=3600", "X-Bituplayer-Via": "ytdlp-cache"},
+            )
+        except Exception as e:
+            _log_stream(f"ytdlp-cache failed for {video_id}: {e}")
+            if cache:
+                raise HTTPException(status_code=502, detail=f"Playback failed: {e}")
+
+    # 4. Fast HTTP/1.1 Direct Proxy with exact yt-dlp headers (NO 302 redirect, NO HTTP/2 CDN stalls!)
     range_hdr = request.headers.get("range")
-    if range_hdr:
-        headers["Range"] = range_hdr
+    client = get_media_http_client()
+    upstream = None
+    info: Optional[Dict[str, Any]] = None
+    proxy_err: Optional[str] = None
 
-    client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=60.0), follow_redirects=True)
-    req = client.build_request("GET", info["url"], headers=headers)
-    upstream = await client.send(req, stream=True)
+    for attempt in range(2):
+        try:
+            if attempt == 1:
+                _stream_cache.pop(video_id, None)
+            info = await _resolve_stream_async(video_id)
+            headers = _build_upstream_media_headers(info, range_hdr)
+            req = client.build_request("GET", info["url"], headers=headers)
+            resp = await client.send(req, stream=True)
+            ctype = (resp.headers.get("content-type") or "").lower()
+            clen = resp.headers.get("content-length")
+            if resp.status_code in (200, 206) and "text/html" not in ctype and (clen is None or clen != "0"):
+                upstream = resp
+                _proxy_record_success()
+                break
+            proxy_err = f"HTTP {resp.status_code} ({ctype or 'no-type'})"
+            await resp.aclose()
+        except Exception as e:
+            proxy_err = str(e)
 
-    if upstream.status_code >= 400:
-        await upstream.aclose()
-        await client.aclose()
-        _stream_cache.pop(video_id, None)
-        info = await asyncio.to_thread(_resolve_stream_sync, video_id)
-        client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=60.0), follow_redirects=True)
-        req = client.build_request("GET", info["url"], headers=headers)
-        upstream = await client.send(req, stream=True)
+    if upstream is None:
+        _proxy_record_failure(proxy_err or "upstream rejected")
+        # Seamless fallback inside the SAME request to the working yt-dlp download engine!
+        if not IS_CLOUD:
+            try:
+                fp = await asyncio.to_thread(_download_to_stream_cache_sync, video_id, False)
+                return FileResponse(
+                    str(fp),
+                    media_type=_mime_for_ext(fp.suffix),
+                    headers={"Cache-Control": "public, max-age=3600", "X-Bituplayer-Via": "ytdlp-fallback"},
+                )
+            except Exception as e2:
+                raise HTTPException(status_code=502, detail=f"Stream proxy ({proxy_err}) and yt-dlp fallback ({e2}) both failed.")
+        raise HTTPException(status_code=502, detail=f"Stream failed: {proxy_err}")
+
+    # Schedule silent background disk-cache copy so replay / seek / Download is instant next time!
+    _schedule_bg_cache(video_id)
 
     resp_headers = {
         "Accept-Ranges": "bytes",
         "Cache-Control": "no-cache",
+        "X-Bituplayer-Via": f"http1-proxy:{info.get('via', 'yt-dlp') if info else 'yt-dlp'}",
     }
     for h in ("content-length", "content-range", "content-type"):
         if h in upstream.headers:
             resp_headers[h.title()] = upstream.headers[h]
-    resp_headers.setdefault("Content-Type", info["mime"])
+    resp_headers.setdefault("Content-Type", (info or {}).get("mime", "audio/mp4"))
 
-    async def body_iter():
+    async def adaptive_body_iter():
+        small_sent = 0
+        buf = bytearray()
         try:
-            async for chunk in upstream.aiter_bytes(chunk_size=65536):
-                yield chunk
+            async for chunk in upstream.aiter_bytes(chunk_size=16384):
+                if small_sent < 3:
+                    yield chunk
+                    small_sent += 1
+                else:
+                    buf.extend(chunk)
+                    if len(buf) >= 131072:
+                        yield bytes(buf)
+                        buf.clear()
+            if buf:
+                yield bytes(buf)
+        except Exception as se:
+            _log_stream(f"mid-stream error on {video_id}: {se}")
         finally:
             await upstream.aclose()
-            await client.aclose()
 
     return StreamingResponse(
-        body_iter(),
+        adaptive_body_iter(),
         status_code=upstream.status_code,
         headers=resp_headers,
-        media_type=resp_headers.get("Content-Type", info["mime"]),
+        media_type=resp_headers.get("Content-Type", "audio/mp4"),
     )
 
 
@@ -1858,7 +2448,7 @@ async def save_auth_cookies(body: CookiesUploadReq):
     if not txt.startswith("# Netscape HTTP Cookie File") and "\t" in txt:
         txt = "# Netscape HTTP Cookie File\n" + txt
     COOKIES_FILE.write_text(txt + "\n", encoding="utf-8")
-    _stream_cache.clear()
+    _invalidate_stream_and_ydl()
     return {"ok": True, "auth": _get_auth_status()}
 
 
@@ -1883,7 +2473,7 @@ async def sync_browser_cookies(body: BrowserSyncReq):
             COOKIES_FILE.unlink()
         except Exception:
             pass
-    _stream_cache.clear()
+    _invalidate_stream_and_ydl()
     return {"ok": True, "auth": _get_auth_status()}
 
 
@@ -1898,7 +2488,7 @@ async def auth_logout():
     if isinstance(data, dict) and "cookie_browser" in data:
         data.pop("cookie_browser", None)
         _save_json(SETTINGS_FILE, data)
-    _stream_cache.clear()
+    _invalidate_stream_and_ydl()
     return {"ok": True, "auth": _get_auth_status()}
 
 
@@ -1906,8 +2496,13 @@ async def auth_logout():
 
 @app.get("/api/downloads/direct/{video_id}")
 async def direct_browser_download(video_id: str, title: str = "Track", artist: str = "YouTube Music"):
+    local = _find_downloaded_file(video_id) or _find_stream_cache_file(video_id)
+    if local is not None:
+        safe_name = _safe_filename(f"{artist} - {title}") + local.suffix
+        return FileResponse(str(local), media_type=_mime_for_ext(local.suffix), filename=safe_name)
+
     try:
-        info = await asyncio.to_thread(_resolve_stream_sync, video_id)
+        info = await _resolve_stream_async(video_id)
     except Exception as e:
         raise HTTPException(status_code=502, detail=str(e))
 
@@ -1915,14 +2510,8 @@ async def direct_browser_download(video_id: str, title: str = "Track", artist: s
     ext = "webm" if "webm" in mime else ("mp3" if "mpeg" in mime else "m4a")
     safe_name = _safe_filename(f"{artist} - {title}") + f".{ext}"
 
-    headers = {
-        "User-Agent": info.get("headers", {}).get(
-            "User-Agent",
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        ),
-        "Accept": "*/*",
-    }
-    client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=120.0), follow_redirects=True)
+    headers = _build_upstream_media_headers(info, None)
+    client = get_media_http_client()
     req = client.build_request("GET", info["url"], headers=headers)
     upstream = await client.send(req, stream=True)
 
@@ -1935,10 +2524,56 @@ async def direct_browser_download(video_id: str, title: str = "Track", artist: s
 
     async def body_iter():
         try:
-            async for chunk in upstream.aiter_bytes(chunk_size=65536):
+            async for chunk in upstream.aiter_bytes(chunk_size=131072):
                 yield chunk
         finally:
             await upstream.aclose()
-            await client.aclose()
 
     return StreamingResponse(body_iter(), status_code=upstream.status_code, headers=resp_headers, media_type=mime)
+
+
+@app.post("/api/prefetch/{video_id}")
+async def prefetch_audio(video_id: str, warm_file: int = 1, warm_head: int = 1):
+    # Already on disk? Instant 0-work hit!
+    if _find_downloaded_file(video_id) or _find_stream_cache_file(video_id):
+        return {"ok": True, "cached": True, "disk": True}
+
+    now = time.time()
+    cached = _stream_cache.get(video_id)
+    has_url = bool(cached and cached["expires"] > now)
+    want_disk = bool((warm_file or warm_head) and not IS_CLOUD)
+
+    if has_url and not want_disk:
+        return {"ok": True, "cached": True, "disk": False}
+
+    if want_disk:
+        _schedule_bg_cache(video_id)
+        return {"ok": True, "queued_disk": True}
+
+    if video_id in _prefetch_inflight:
+        return {"ok": True, "inflight": True}
+    _prefetch_inflight.add(video_id)
+
+    async def _bg_url():
+        try:
+            await _resolve_stream_async(video_id)
+        except Exception:
+            pass
+        finally:
+            _prefetch_inflight.discard(video_id)
+
+    asyncio.create_task(_bg_url())
+    return {"ok": True, "queued_url": True}
+
+
+@app.get("/api/stream/status/{video_id}")
+async def stream_status(video_id: str):
+    dl = _find_downloaded_file(video_id)
+    sc = _find_stream_cache_file(video_id)
+    return {
+        "videoId": video_id,
+        "downloaded": bool(dl),
+        "diskCached": bool(sc),
+        "urlCached": bool(video_id in _stream_cache and _stream_cache[video_id]["expires"] > time.time()),
+        "proxyCircuitOpen": _proxy_is_open(),
+    }

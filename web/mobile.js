@@ -4,9 +4,11 @@
 
   const st = {
     queue: [],
+    originalQueue: [],
+    playedIds: [],
     index: -1,
     isPlaying: false,
-    shuffle: false,
+    shuffle: localStorage.getItem("bitu_shuffle") === "1",
     repeat: "off",
     library: { liked: [], playlists: [] },
     downloads: [],
@@ -42,11 +44,103 @@
   }
   function curTrack() { return st.queue[st.index] || null; }
 
+  // ---------------- Artist-Aware Balanced Shuffle (Mobile) ----------------
+  function extractArtists(track) {
+    const raw = String((track && track.artist) || "").trim();
+    const vid = (track && track.videoId) || Math.random().toString(36).slice(2, 8);
+    if (!raw) return { primary: `unknown:${vid}`, all: [`unknown:${vid}`] };
+    const cleaned = raw.toLowerCase().replace(/\s*-\s*topic\b/g, "").replace(/\bvevo\b/g, "").replace(/\bofficial\s*(?:channel|music|audio)?\b/g, "").trim();
+    const parts = cleaned
+      .split(/\s*(?:,|;|&|•|·|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b|\bx\b)\s*/i)
+      .map((s) => s.replace(/^[\s"'()\[\]-]+|[\s"'()\[\]-]+$/g, "").trim())
+      .filter((s) => s && s !== "youtube music" && s !== "various artists" && s !== "unknown");
+    const unique = Array.from(new Set(parts));
+    return unique.length ? { primary: unique[0], all: unique } : { primary: `unknown:${vid}`, all: [`unknown:${vid}`] };
+  }
+  function fyShuffle(arr) {
+    const a = arr.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+  function artistSpreadShuffle(tracks, anchorTrack = null, recentIds = []) {
+    if (!Array.isArray(tracks) || tracks.length <= 1) return (tracks || []).slice();
+    const recentSet = new Set(recentIds.slice(-40));
+    const metaMap = new Map();
+    const buckets = new Map();
+    for (const t of tracks) {
+      const m = extractArtists(t);
+      metaMap.set(t, m);
+      if (!buckets.has(m.primary)) buckets.set(m.primary, []);
+      buckets.get(m.primary).push(t);
+    }
+    const slotted = [];
+    for (const [, bucket] of buckets.entries()) {
+      const ordered = fyShuffle(bucket.filter((t) => !recentSet.has(t.videoId)))
+        .concat(fyShuffle(bucket.filter((t) => recentSet.has(t.videoId))));
+      const k = ordered.length;
+      const phase = Math.random();
+      for (let j = 0; j < k; j++) {
+        slotted.push({ track: ordered[j], slot: (j + phase * 0.85) / k + (Math.random() - 0.5) * (0.36 / k) });
+      }
+    }
+    slotted.sort((a, b) => a.slot - b.slot);
+    const pool = slotted.map((x) => x.track);
+    const result = [];
+    const anchorMeta = anchorTrack ? extractArtists(anchorTrack) : null;
+    const weights = [{ p: 1000, s: 450 }, { p: 150, s: 75 }, { p: 36, s: 18 }];
+    while (pool.length) {
+      const prev = [];
+      for (let b = 1; b <= 3; b++) {
+        if (result.length - b >= 0) prev.push(metaMap.get(result[result.length - b]));
+        else if (b === result.length + 1 && anchorMeta) prev.push(anchorMeta);
+      }
+      const score = (cm) => {
+        let sc = 0;
+        for (let d = 0; d < weights.length && d < prev.length; d++) {
+          if (!prev[d]) continue;
+          if (cm.primary === prev[d].primary) sc += weights[d].p;
+          else if (cm.all.some((a) => prev[d].all.includes(a))) sc += weights[d].s;
+        }
+        return sc;
+      };
+      let bestIdx = 0;
+      if (score(metaMap.get(pool[0])) > 0) {
+        let bestTot = Infinity;
+        for (let i = 0; i < pool.length; i++) {
+          const cs = score(metaMap.get(pool[i]));
+          if (cs + i * 0.75 < bestTot) { bestTot = cs + i * 0.75; bestIdx = i; if (cs === 0) break; }
+        }
+      }
+      result.push(pool.splice(bestIdx, 1)[0]);
+    }
+    return result;
+  }
+  function setMobQueue(rawTracks, startIdx = 0) {
+    const list = (rawTracks || []).slice();
+    st.originalQueue = list.slice();
+    if (!list.length) { st.queue = []; st.index = -1; return; }
+    const idx = Math.max(0, Math.min(startIdx, list.length - 1));
+    if (st.shuffle && list.length > 1) {
+      const anchor = list[idx];
+      const rest = list.slice(0, idx).concat(list.slice(idx + 1));
+      st.queue = [anchor].concat(artistSpreadShuffle(rest, anchor, st.playedIds));
+      st.index = 0;
+    } else {
+      st.queue = list.slice();
+      st.index = idx;
+    }
+  }
+
+
   // ---------------- Playback ----------------
   async function playIndex(idx, autoplay = true) {
     if (idx < 0 || idx >= st.queue.length) return;
     st.index = idx;
     const t = curTrack();
+    if (t?.videoId) { st.playedIds = st.playedIds.filter((x) => x !== t.videoId); st.playedIds.push(t.videoId); if (st.playedIds.length > 50) st.playedIds.shift(); }
     updateUI();
 
     const dlMatch = st.downloads.find((d) => d.videoId === t.videoId && d.exists);
@@ -72,13 +166,11 @@
   function nextTrack() {
     if (!st.queue.length) return;
     if (st.repeat === "one") { audio.currentTime = 0; audio.play().catch(() => {}); return; }
-    if (st.shuffle && st.queue.length > 1) {
-      let r = st.index;
-      while (r === st.index) r = Math.floor(Math.random() * st.queue.length);
-      return playIndex(r);
-    }
     if (st.index + 1 < st.queue.length) playIndex(st.index + 1);
-    else if (st.repeat === "all") playIndex(0);
+    else if (st.repeat === "all") {
+      if (st.shuffle && st.queue.length > 1) st.queue = artistSpreadShuffle(st.queue, curTrack(), st.playedIds);
+      playIndex(0);
+    }
   }
 
   function prevTrack() {
@@ -125,6 +217,14 @@
     $("np-dur").textContent = fmt(dur);
   });
   audio.addEventListener("ended", nextTrack);
+  let _mobRetriedCache = null;
+  audio.addEventListener("error", () => {
+    const t = curTrack();
+    if (!t || _mobRetriedCache === t.videoId) return;
+    _mobRetriedCache = t.videoId;
+    audio.src = `/api/stream/${encodeURIComponent(t.videoId)}?cache=1`;
+    audio.play().catch(() => {});
+  });
   audio.addEventListener("play", () => { st.isPlaying = true; updatePlayIcons(); });
   audio.addEventListener("pause", () => { st.isPlaying = false; updatePlayIcons(); });
 
@@ -147,7 +247,7 @@
       $("hero-bg").src = tracks[0].thumbnail;
       $("hero-title").innerHTML = esc(tracks[0].title);
       $("hero-sub").textContent = `${tracks[0].artist} · Ad-Free`;
-      $("hero-card").onclick = () => { st.queue = tracks.slice(); playIndex(0, true); $("np-sheet").classList.remove("hidden"); };
+      $("hero-card").onclick = () => { setMobQueue(tracks, 0); playIndex(st.index, true); $("np-sheet").classList.remove("hidden"); };
 
       // Recently Played Horizontal Cards
       const rec = $("home-recent");
@@ -156,7 +256,7 @@
         const card = document.createElement("div");
         card.className = "sq-card";
         card.innerHTML = `<img src="${t.thumbnail}" alt="" onerror="this.src='/assets/logo.png'" /><div class="sq-title">${esc(t.title)}</div><div class="sq-sub">${esc(t.artist)}</div>`;
-        card.onclick = () => { st.queue = tracks.slice(); playIndex(i, true); };
+        card.onclick = () => { setMobQueue(tracks, i); playIndex(st.index, true); };
         rec.appendChild(card);
       });
 
@@ -164,7 +264,7 @@
       const made = $("home-made");
       made.innerHTML = "";
       tracks.slice(4, 14).forEach((t, idx) => {
-        const row = buildTrackRow(t, null, () => { st.queue = tracks.slice(); playIndex(idx + 4, true); });
+        const row = buildTrackRow(t, null, () => { setMobQueue(tracks, idx + 4); playIndex(st.index, true); });
         made.appendChild(row);
       });
     } catch (_) {}
@@ -199,7 +299,7 @@
       const box = $("explore-charts");
       box.innerHTML = "";
       charts.slice(0, 12).forEach((t, i) => {
-        box.appendChild(buildTrackRow(t, i + 1, () => { st.queue = charts.slice(); playIndex(i, true); }));
+        box.appendChild(buildTrackRow(t, i + 1, () => { setMobQueue(charts, i); playIndex(st.index, true); }));
       });
       if (!mood && d.playlists?.length) {
         const pbox = $("explore-playlists");
@@ -231,8 +331,8 @@
       box.innerHTML = "";
       tracks.forEach((t, i) => {
         box.appendChild(buildTrackRow(t, null, () => {
-          st.queue = tracks.slice();
-          playIndex(i, true);
+          setMobQueue(tracks, i);
+          playIndex(st.index, true);
           $("np-sheet").classList.remove("hidden");
         }));
       });
@@ -279,12 +379,12 @@
     if (st.libTab === "liked") {
       if (!st.library.liked.length) { box.innerHTML = `<p style="color:#888;font-size:13px">No liked songs yet.</p>`; return; }
       st.library.liked.forEach((t, i) => {
-        box.appendChild(buildTrackRow(t, null, () => { st.queue = st.library.liked.slice(); playIndex(i, true); }));
+        box.appendChild(buildTrackRow(t, null, () => { setMobQueue(st.library.liked, i); playIndex(st.index, true); }));
       });
     } else if (st.libTab === "downloads") {
       if (!st.downloads.length) { box.innerHTML = `<p style="color:#888;font-size:13px">No downloaded songs yet.</p>`; return; }
       st.downloads.forEach((t, i) => {
-        box.appendChild(buildTrackRow(t, null, () => { st.queue = st.downloads.slice(); playIndex(i, true); }));
+        box.appendChild(buildTrackRow(t, null, () => { setMobQueue(st.downloads, i); playIndex(st.index, true); }));
       });
     } else {
       const impCard = document.createElement("div");
@@ -336,7 +436,7 @@
         const row = document.createElement("div");
         row.className = "t-row";
         row.innerHTML = `<div class="t-meta"><div class="t-title">${esc(pl.name)}</div><div class="t-artist">${pl.tracks.length} tracks${pl.source ? " · " + esc(pl.source.toUpperCase()) : ""}</div></div>`;
-        row.onclick = () => { if (pl.tracks.length) { st.queue = pl.tracks.slice(); playIndex(0, true); $("np-sheet").classList.remove("hidden"); } };
+        row.onclick = () => { if (pl.tracks.length) { setMobQueue(pl.tracks, 0); playIndex(st.index, true); $("np-sheet").classList.remove("hidden"); } };
         box.appendChild(row);
       });
     }
@@ -571,7 +671,27 @@
   $("np-prev").onclick = prevTrack;
   $("np-upnext-card").onclick = nextTrack;
 
-  $("np-shuffle").onclick = () => { st.shuffle = !st.shuffle; $("np-shuffle").classList.toggle("active", st.shuffle); toast(st.shuffle ? "Shuffle ON" : "Shuffle OFF"); };
+  $("np-shuffle").classList.toggle("active", st.shuffle);
+  $("np-shuffle").onclick = () => {
+    st.shuffle = !st.shuffle;
+    localStorage.setItem("bitu_shuffle", st.shuffle ? "1" : "0");
+    const cur = curTrack();
+    if (st.queue.length > 1) {
+      if (st.shuffle) {
+        if (!st.originalQueue.length) st.originalQueue = st.queue.slice();
+        const rest = cur ? st.queue.filter((_, i) => i !== st.index) : st.queue.slice();
+        st.queue = cur ? [cur].concat(artistSpreadShuffle(rest, cur, st.playedIds)) : artistSpreadShuffle(rest, null, st.playedIds);
+        st.index = 0;
+      } else if (st.originalQueue.length) {
+        st.queue = st.originalQueue.slice();
+        st.index = cur ? Math.max(0, st.queue.findIndex((x) => x.videoId === cur.videoId)) : 0;
+      }
+      updateUI();
+      broadcastJam();
+    }
+    $("np-shuffle").classList.toggle("active", st.shuffle);
+    toast(st.shuffle ? "Artist Shuffle ON" : "Artist Shuffle OFF");
+  };
   $("np-repeat").onclick = () => {
     const o = ["off", "all", "one"];
     st.repeat = o[(o.indexOf(st.repeat) + 1) % o.length];

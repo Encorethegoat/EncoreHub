@@ -42,7 +42,7 @@ html, body {
   inset: 0;
   background-size: cover;
   background-position: center;
-  filter: blur(85px) saturate(1.55) brightness(0.68);
+  filter: blur(22px) saturate(1.25) brightness(0.58);
   transform: scale(1.18);
   opacity: 0.78;
   transition: background-image 0.9s ease, opacity 0.9s ease;
@@ -1510,3 +1510,879 @@ html, body {
   margin-bottom: 8px;
 }
 .dl-textarea:focus { border-color: rgba(255, 255, 255, 0.42); }
+
+/* =====================================================================
+   v7.3 PRECISION ALIGNMENT & PILL OPTIMIZATION LAYER
+   ===================================================================== */
+
+/* ---- Unified Topbar Grid & Refined Pill Groups ---- */
+.topbar {
+  position: fixed;
+  top: 14px;
+  left: 0;
+  right: 0;
+  z-index: 40;
+  padding: 0 24px;
+  display: flex;
+  justify-content: center;
+}
+.topbar-inner {
+  width: 100%;
+  max-width: 1220px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.brand {
+  height: 38px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px 0 7px;
+  border-radius: 999px;
+  background: rgba(16, 15, 14, 0.90);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #fff;
+  cursor: pointer;
+  flex-shrink: 0;
+  backdrop-filter: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+.brand:hover {
+  background: rgba(26, 24, 22, 0.95);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+.brand-logo {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+.brand-name {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.1px;
+  line-height: 1;
+}
+.brand-tag {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  color: rgba(255, 255, 255, 0.72);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  padding: 2px 5px;
+  border-radius: 999px;
+  line-height: 1;
+}
+
+.search-wrap {
+  flex: 1;
+  min-width: 220px;
+  max-width: 440px;
+  height: 38px;
+  padding: 0 12px 0 13px;
+  border-radius: 999px;
+  background: rgba(16, 15, 14, 0.90);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+.search-wrap:focus-within {
+  background: rgba(22, 20, 19, 0.98);
+  border-color: rgba(255, 255, 255, 0.34);
+}
+.search-ico {
+  width: 15px;
+  height: 15px;
+  margin-right: 8px;
+  color: rgba(255, 255, 255, 0.5);
+}
+#search-input {
+  font-size: 12.5px;
+  min-width: 0;
+}
+#search-input::placeholder {
+  color: rgba(255, 255, 255, 0.44);
+}
+.search-popover {
+  top: 46px;
+  border-radius: 14px;
+  background: rgba(15, 14, 13, 0.98);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(12px);
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.view-switcher {
+  height: 38px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(16, 15, 14, 0.90);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+.vbtn {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.62);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+.vbtn:hover:not(.active) {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.07);
+}
+.vbtn.active {
+  background: #f4f4f5;
+  color: #0b0b0b;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+/* Grouped Hairline Pill Bars (eliminates loose scattered pill clutter) */
+.pill-group {
+  height: 38px;
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 999px;
+  background: rgba(16, 15, 14, 0.90);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+.pg-btn {
+  position: relative;
+  height: 30px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.84);
+  font-family: var(--font);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.1px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  cursor: pointer;
+  line-height: 1;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.pg-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+.pg-btn svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+.pg-btn.pg-icon {
+  width: 32px;
+  padding: 0;
+}
+.pg-btn.pg-label-btn {
+  padding: 0 11px;
+}
+
+/* Subtle internal hairline dividers inside status group */
+.status-group .pg-btn + .pg-btn::before {
+  content: "";
+  position: absolute;
+  left: -1.5px;
+  top: 7px;
+  bottom: 7px;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.1);
+  pointer-events: none;
+}
+.status-group .pg-btn:hover::before,
+.status-group .pg-btn:hover + .pg-btn::before {
+  opacity: 0;
+}
+
+.pg-btn.adblock-on .dot-live { background: #22c55e; box-shadow: 0 0 6px rgba(34, 197, 94, 0.7); }
+.pg-btn:not(.adblock-on) .dot-live { background: #ef4444; box-shadow: none; }
+.pg-btn.auth-ok { background: rgba(34, 197, 94, 0.14); color: #bbf7d0; }
+.pg-btn.auth-ok .dot-auth { background: #22c55e; box-shadow: 0 0 6px rgba(34, 197, 94, 0.7); }
+.pg-btn.jam-live { background: rgba(255, 42, 42, 0.18); color: #fecaca; }
+.pg-btn.jam-live .dot-jam { background: #ff3b3b; box-shadow: 0 0 8px rgba(255, 59, 59, 0.8); }
+
+.dot-live, .dot-auth, .dot-jam {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+}
+
+.pill-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: #f59e0b;
+  color: #090909;
+  font-size: 9px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+/* Ensure drawer & library buttons using .pill-chip remain crisp */
+.pill-chip {
+  height: 34px;
+  padding: 0 12px;
+  font-size: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(22, 20, 19, 0.92);
+  backdrop-filter: none;
+}
+
+/* ---- Main Stage Symmetry ---- */
+.main-stage {
+  padding: 68px 24px 104px;
+}
+
+/* ---- Editorial Poster Stage Precision ---- */
+.poster-stage {
+  max-width: 1220px;
+  width: 100%;
+  height: 100%;
+  max-height: 660px;
+  border-radius: 12px;
+  padding: 20px 28px 16px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 28px 70px rgba(0, 0, 0, 0.65);
+  justify-content: space-between;
+}
+
+/* Subtle top/bottom vignette keeps bright-edge labels legible */
+.poster-bg-streaks::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0.56) 0%,
+    rgba(0, 0, 0, 0.08) 28%,
+    rgba(0, 0, 0, 0.08) 72%,
+    rgba(0, 0, 0, 0.58) 100%
+  );
+  pointer-events: none;
+}
+
+.poster-top-meta {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+  font-size: 11px;
+  letter-spacing: 1.5px;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.65);
+}
+.poster-top-meta > span:first-child { text-align: left; }
+.poster-top-meta > span:last-child { text-align: right; }
+.poster-center-heading {
+  font-size: 21px;
+  letter-spacing: 2px;
+  text-align: center;
+  line-height: 1;
+}
+
+.poster-filter-bar {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  background: rgba(0, 0, 0, 0.36);
+  margin-bottom: 16px;
+}
+.pf-btn {
+  height: 29px;
+  padding: 0 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  letter-spacing: 1.15px;
+  border-right: 1px solid rgba(255, 255, 255, 0.28);
+  line-height: 1;
+}
+.pf-btn.active {
+  background: #ffffff;
+  color: #090909;
+}
+
+.poster-gallery {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 292px minmax(0, 1fr);
+  align-items: center;
+  gap: 22px;
+  padding: 6px 0;
+}
+
+.poster-flank {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  height: 368px;
+  padding-top: 2px;
+  overflow: hidden;
+}
+.poster-flank-left { justify-content: flex-end; }
+.poster-flank-right { justify-content: flex-start; }
+
+.poster-strip {
+  width: 62px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+.poster-strip[data-dist="1"] { opacity: 0.96; }
+.poster-strip[data-dist="2"] { opacity: 0.88; }
+.poster-strip[data-dist="3"] { opacity: 0.78; }
+.poster-strip[data-dist="4"] { opacity: 0.66; }
+.poster-strip[data-dist="5"] { opacity: 0.54; }
+.poster-strip:hover {
+  transform: translateY(-4px);
+  opacity: 1 !important;
+}
+.poster-strip img {
+  width: 62px;
+  height: 62px;
+  object-fit: cover;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.38);
+}
+.poster-strip-title {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  font-size: 17.5px;
+  letter-spacing: 1px;
+  line-height: 1;
+  max-height: 282px;
+  color: rgba(255, 255, 255, 0.95);
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
+}
+
+/* Clean Featured Poster Card — unobstructed square cover + matte caption plate */
+.poster-featured {
+  width: 292px;
+  height: auto;
+  display: flex;
+  flex-direction: column;
+  background: #0b0a0a;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 4px;
+  overflow: hidden;
+  box-shadow: 0 24px 55px rgba(0, 0, 0, 0.68);
+  transition: transform 0.2s ease, border-color 0.2s ease;
+}
+.poster-featured:hover {
+  border-color: rgba(255, 255, 255, 0.4);
+}
+.poster-feat-art {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  max-height: 282px;
+  overflow: hidden;
+  background: #141211;
+}
+.poster-feat-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.38s ease;
+}
+.poster-featured:hover .poster-feat-art img {
+  transform: scale(1.03);
+}
+.poster-feat-info {
+  padding: 11px 14px 12px;
+  background: #0b0a0a;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.poster-feat-title {
+  position: static;
+  font-family: "Oswald", "Impact", sans-serif;
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  text-align: left;
+  color: #fff;
+  text-shadow: none;
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.poster-feat-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.poster-feat-artist {
+  position: static;
+  flex: 1;
+  min-width: 0;
+  max-width: none;
+  font-family: var(--font);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.2px;
+  text-transform: none;
+  color: rgba(255, 255, 255, 0.64);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.poster-feat-cta {
+  position: static;
+  flex-shrink: 0;
+  white-space: nowrap;
+  height: 24px;
+  padding: 0 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #fff;
+  border: 1px solid #fff;
+  color: #0a0a0a;
+  font-family: "Oswald", "Impact", sans-serif;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.9px;
+  line-height: 1;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+.poster-feat-cta:hover {
+  background: #fff;
+  color: #0a0a0a;
+  opacity: 0.88;
+}
+
+.poster-arrows {
+  margin-top: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.poster-arrow-btn {
+  width: 38px;
+  height: 30px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  line-height: 1;
+  color: rgba(255, 255, 255, 0.9);
+  background: rgba(0, 0, 0, 0.36);
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  border-radius: 2px;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.poster-arrow-btn:hover {
+  background: #fff;
+  color: #090909;
+  border-color: #fff;
+  transform: none;
+}
+
+/* ---- Bottom Floating Pill Dock — Dead-Center 3-Column Symmetry ---- */
+.pill-dock-wrap {
+  bottom: 18px;
+  padding: 0 24px;
+}
+.pill-dock {
+  max-width: 880px;
+  height: 68px;
+  border-radius: 999px;
+  padding: 0 18px;
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr) 132px;
+  align-items: center;
+  gap: 14px;
+  background: rgba(15, 14, 13, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.dock-left {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+}
+.dock-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.dock-btn {
+  width: 34px;
+  height: 34px;
+  color: rgba(255, 255, 255, 0.85);
+}
+.dock-btn:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.1);
+  transform: none;
+}
+.dock-btn svg {
+  width: 18px;
+  height: 18px;
+}
+.dock-btn.play-btn {
+  width: 40px;
+  height: 40px;
+  background: #f4f4f5;
+  color: #0b0b0b;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+.dock-btn.play-btn:hover {
+  background: #ffffff;
+  color: #000000;
+  transform: scale(1.05);
+}
+.dock-btn.play-btn svg {
+  width: 20px;
+  height: 20px;
+}
+
+.dock-center {
+  width: 100%;
+  max-width: 540px;
+  justify-self: center;
+  height: 48px;
+  border-radius: 12px;
+  padding: 5px 10px 8px 6px;
+  gap: 10px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+.dock-thumb {
+  width: 34px;
+  height: 34px;
+  border-radius: 7px;
+}
+.dock-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+}
+.dock-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.dock-artist {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.56);
+  line-height: 1.2;
+}
+.dock-eq {
+  width: 15px;
+  height: 13px;
+  flex-shrink: 0;
+  gap: 2px;
+}
+.dock-eq span { width: 2px; }
+.dock-time {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.48);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.dock-capsule-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.dock-mini-btn {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+}
+.dock-mini-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.dock-seek-hit {
+  height: 11px;
+}
+.dock-seek-bg {
+  height: 2.5px;
+  background: rgba(255, 255, 255, 0.14);
+}
+.dock-seek-fill {
+  background: #ffffff;
+  transition: width 0.08s linear;
+}
+.dock-seek-hit:hover .dock-seek-bg {
+  height: 4.5px;
+}
+
+/* ---- Drawer, Menu & Toast Alignment ---- */
+.side-drawer {
+  top: 66px;
+  right: max(24px, calc((100vw - 1220px) / 2));
+  bottom: 102px;
+  width: 344px;
+  border-radius: 16px;
+  background: rgba(14, 13, 12, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(12px);
+}
+.more-menu {
+  bottom: 94px;
+  border-radius: 14px;
+  background: rgba(16, 15, 14, 0.98);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(12px);
+}
+.toast {
+  top: 64px;
+  background: rgba(16, 15, 14, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(10px);
+}
+.vol-popover {
+  bottom: 46px;
+  border-radius: 12px;
+  background: rgba(16, 15, 14, 0.98);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(10px);
+}
+
+/* ---- Responsive Breakpoints ---- */
+@media (max-width: 1120px) {
+  .pg-label-btn span { display: none; }
+  .pg-label-btn { width: 32px; padding: 0; }
+  .brand-tag { display: none; }
+}
+@media (max-width: 960px) {
+  .poster-gallery {
+    grid-template-columns: 1fr;
+    justify-items: center;
+  }
+  .poster-flank { display: none; }
+  .dock-time { display: none; }
+  .pill-dock {
+    grid-template-columns: 118px minmax(0, 1fr) 118px;
+    gap: 10px;
+    padding: 0 12px;
+  }
+}
+@media (max-width: 780px) {
+  .brand-name { display: none; }
+  .brand { padding: 0 7px; }
+  #adblock-label { display: none; }
+  .search-wrap { min-width: 120px; }
+}
+
+/* =====================================================================
+   v7.4 ARTIST-AWARE SHUFFLE & SYMMETRIC DOCK CONTROLS
+   ===================================================================== */
+
+/* Expand 3-column dock symmetrically for 4 icons left + 4 icons right */
+.pill-dock {
+  max-width: 920px;
+  grid-template-columns: 168px minmax(0, 1fr) 168px;
+}
+
+.dock-mode-btn {
+  position: relative;
+  color: rgba(255, 255, 255, 0.56);
+}
+.dock-mode-btn:hover {
+  color: #fff;
+}
+.dock-mode-btn.active {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.14);
+}
+.dock-mode-btn.active::after {
+  content: "";
+  position: absolute;
+  bottom: 3px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 6px rgba(34, 197, 94, 0.8);
+}
+
+.repeat-one-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  min-width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: #22c55e;
+  color: #090909;
+  font-size: 8px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+/* Up Next Drawer Artist Shuffle Toolbar */
+.queue-toolbar {
+  padding: 10px 10px 12px;
+  margin-bottom: 8px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.queue-tb-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.queue-tb-btn {
+  flex: 1;
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.86);
+  font-family: var(--font);
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.queue-tb-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+.queue-tb-btn svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+.queue-tb-btn.active {
+  background: #f4f4f5;
+  color: #0b0b0b;
+  border-color: #f4f4f5;
+}
+.queue-tb-btn.icon-only {
+  flex: 0 0 auto;
+  padding: 0 11px;
+}
+.queue-tb-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.56);
+  letter-spacing: 0.2px;
+}
+.queue-tb-pill {
+  color: #4ade80;
+  font-weight: 600;
+}
+
+.qrow.played {
+  opacity: 0.48;
+}
+.qrow.played:hover {
+  opacity: 0.85;
+}
+.qrow-idx {
+  width: 18px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.36);
+  text-align: center;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.qrow.active .qrow-idx {
+  color: #22c55e;
+}
+
+@media (max-width: 1020px) {
+  .dock-time { display: none; }
+}
+@media (max-width: 960px) {
+  .pill-dock {
+    grid-template-columns: 158px minmax(0, 1fr) 158px;
+    gap: 8px;
+    padding: 0 10px;
+  }
+  .dock-btn {
+    width: 31px;
+    height: 31px;
+  }
+  .dock-btn.play-btn {
+    width: 36px;
+    height: 36px;
+  }
+}

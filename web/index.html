@@ -19,76 +19,77 @@
 
   <!-- Minimal Floating Top Bar -->
   <header class="topbar">
-    <div class="brand" id="btn-home" title="Quick Picks">
-      <img src="/assets/logo.png" alt="Bituplayer" class="brand-logo" />
-      <div class="brand-text">
+    <div class="topbar-inner">
+      <button class="brand" id="btn-home" title="Quick Picks">
+        <img src="/assets/logo.png" alt="Bituplayer" class="brand-logo" />
         <span class="brand-name">Bituplayer</span>
-        <span class="brand-sub">YT Music · Ad-Free</span>
-      </div>
-    </div>
+        <span class="brand-tag">YT</span>
+      </button>
 
-    <div class="search-wrap">
-      <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-        <circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path>
-      </svg>
-      <input
-        id="search-input"
-        type="text"
-        placeholder="Search YouTube Music or paste a YT Music URL..."
-        autocomplete="off"
-      />
-      <button id="search-clear" class="icon-btn-xs hidden" title="Clear">&times;</button>
+      <div class="search-wrap">
+        <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path>
+        </svg>
+        <input
+          id="search-input"
+          type="text"
+          placeholder="Search songs, artists, or paste URL..."
+          autocomplete="off"
+        />
+        <button id="search-clear" class="icon-btn-xs hidden" title="Clear">&times;</button>
 
-      <!-- Instant Search Popover -->
-      <div id="search-popover" class="search-popover hidden">
-        <div class="search-tabs">
-          <button class="stab active" data-filter="songs">Songs</button>
-          <button class="stab" data-filter="videos">Videos</button>
-          <button class="stab" data-filter="all">All</button>
-          <span id="search-status" class="search-status"></span>
+        <!-- Instant Search Popover -->
+        <div id="search-popover" class="search-popover hidden">
+          <div class="search-tabs">
+            <button class="stab active" data-filter="songs">Songs</button>
+            <button class="stab" data-filter="videos">Videos</button>
+            <button class="stab" data-filter="all">All</button>
+            <span id="search-status" class="search-status"></span>
+          </div>
+          <div id="search-results" class="search-results"></div>
         </div>
-        <div id="search-results" class="search-results"></div>
-      </div>
-    </div>
-
-    <div class="topbar-right">
-      <!-- 3-Mode View Switcher -->
-      <div class="view-switcher" role="tablist">
-        <button class="vbtn active" data-view="poster" title="Editorial Poster Strip">Poster</button>
-        <button class="vbtn" data-view="stage" title="3D Cover Flow">Stage</button>
-        <button class="vbtn" data-view="vinyl" title="Vinyl Editorial">Vinyl</button>
-        <button class="vbtn" data-view="deck" title="Waveform Deck">Deck</button>
       </div>
 
-      <!-- AdBlock Pill -->
-      <button id="btn-adblock" class="pill-chip adblock-on" title="Ad Blocker & SponsorBlock Active">
-        <span class="dot-live"></span>
-        <span id="adblock-label">Ad-Free · 0</span>
-      </button>
+      <div class="topbar-right">
+        <!-- 4-Mode View Switcher -->
+        <div class="view-switcher" role="tablist" aria-label="Player View">
+          <button class="vbtn active" data-view="poster" title="Editorial Poster Strip">Poster</button>
+          <button class="vbtn" data-view="stage" title="3D Cover Flow">Stage</button>
+          <button class="vbtn" data-view="vinyl" title="Vinyl Editorial">Vinyl</button>
+          <button class="vbtn" data-view="deck" title="Waveform Deck">Deck</button>
+        </div>
 
-      <!-- YT Login / Cookies -->
-      <button id="btn-auth" class="pill-chip" title="YouTube Session & Cloud Playback Login">
-        <span class="dot-auth" id="auth-dot"></span>
-        <span id="auth-pill-label">YT Login</span>
-      </button>
+        <!-- Grouped Status Pills -->
+        <div class="pill-group status-group">
+          <button id="btn-adblock" class="pg-btn adblock-on" title="Ad Blocker & SponsorBlock Active">
+            <span class="dot-live"></span>
+            <span id="adblock-label">Ad-Free · 0</span>
+          </button>
+          <button id="btn-auth" class="pg-btn" title="YouTube Session & Cloud Playback Login">
+            <span class="dot-auth" id="auth-dot"></span>
+            <span id="auth-pill-label">Login</span>
+          </button>
+          <button id="btn-jam" class="pg-btn" title="Internet Jamming (Listen Together)">
+            <span class="dot-jam" id="jam-dot"></span>
+            <span id="jam-pill-label">Jam</span>
+          </button>
+        </div>
 
-      <!-- Jam Session -->
-      <button id="btn-jam" class="pill-chip" title="Internet Jamming (Listen Together)">
-        <span class="dot-jam" id="jam-dot"></span>
-        <span id="jam-pill-label">Jam</span>
-      </button>
-
-      <!-- Downloads -->
-      <button id="btn-downloads" class="pill-chip" title="Local Downloads & Save Folder">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-        <span id="downloads-pill-label">Downloads</span>
-      </button>
-
-      <!-- Library -->
-      <button id="btn-library" class="pill-chip" title="Liked & Playlists">Library</button>
-
-      <!-- Pop-out Floating Widget -->
-      <button id="btn-widget" class="pill-chip" title="Open Floating Desktop Widget">Widget</button>
+        <!-- Grouped Utility Tool Pills -->
+        <div class="pill-group tools-group">
+          <button id="btn-downloads" class="pg-btn pg-icon" title="Local Downloads & Save Folder" aria-label="Downloads">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span id="downloads-pill-label" class="pill-badge hidden"></span>
+          </button>
+          <button id="btn-library" class="pg-btn pg-label-btn" title="Liked Songs & Playlists">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14"/><path d="M9 10h6M9 14h4"/></svg>
+            <span>Library</span>
+          </button>
+          <button id="btn-widget" class="pg-btn pg-icon" title="Open Floating Desktop Widget" aria-label="Widget">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><rect x="11" y="11" width="7" height="7" rx="1"/></svg>
+          </button>
+        </div>
+      </div>
     </div>
   </header>
 
@@ -121,17 +122,22 @@
           <div class="poster-flank poster-flank-left" id="poster-flank-left"></div>
 
           <div class="poster-featured" id="poster-featured">
-            <img id="poster-feat-img" src="/assets/logo.png" alt="Featured Cover" referrerpolicy="no-referrer" />
-            <div class="poster-feat-grad"></div>
-            <div class="poster-feat-title" id="poster-feat-title">SELECT A TRACK</div>
-            <div class="poster-feat-artist" id="poster-feat-artist">YOUTUBE MUSIC</div>
-            <button class="poster-feat-cta" id="poster-feat-cta">PLAY TRACK ↗</button>
+            <div class="poster-feat-art">
+              <img id="poster-feat-img" src="/assets/logo.png" alt="Featured Cover" referrerpolicy="no-referrer" />
+            </div>
+            <div class="poster-feat-info">
+              <div class="poster-feat-title" id="poster-feat-title">SELECT A TRACK</div>
+              <div class="poster-feat-bottom">
+                <span class="poster-feat-artist" id="poster-feat-artist">YOUTUBE MUSIC</span>
+                <button class="poster-feat-cta" id="poster-feat-cta">PLAY ↗</button>
+              </div>
+            </div>
           </div>
 
           <div class="poster-flank poster-flank-right" id="poster-flank-right"></div>
         </div>
 
-        <!-- Minimal Arrow Navigation -->
+        <!-- Centered Arrow Navigation -->
         <div class="poster-arrows">
           <button class="poster-arrow-btn" data-act="prev" title="Previous Track (←)">&#8592;</button>
           <button class="poster-arrow-btn" data-act="next" title="Next Track (→)">&#8594;</button>
@@ -242,7 +248,7 @@
 
             <!-- Main Transport -->
             <div class="deck-transport">
-              <button class="dctrl" id="deck-shuffle" title="Shuffle">
+              <button class="dctrl" id="deck-shuffle" title="Artist Shuffle (S)">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>
               </button>
               <button class="dctrl" data-act="prev" title="Previous">
@@ -285,6 +291,9 @@
     <div class="pill-dock">
       <!-- Left Transport -->
       <div class="dock-left">
+        <button class="dock-btn dock-mode-btn" id="dock-shuffle" title="Artist Shuffle (S)" aria-label="Artist Shuffle" aria-pressed="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>
+        </button>
         <button class="dock-btn" data-act="prev" title="Previous (←)">
           <svg viewBox="0 0 24 24" fill="currentColor"><path d="M11 18V6l-8.5 6 8.5 6zm.5-6 8.5 6V6l-8.5 6z"/></svg>
         </button>
@@ -307,16 +316,19 @@
         <div class="dock-eq paused" id="dock-eq" aria-hidden="true">
           <span></span><span></span><span></span><span></span>
         </div>
-        <button class="dock-mini-btn" id="btn-dl-track" title="Download Track Locally">
-          <svg class="ico-dl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-          <svg class="ico-dl-done hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"/></svg>
-        </button>
-        <button class="dock-mini-btn" id="btn-like" title="Like Track">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 0 0 0-7.78z"/></svg>
-        </button>
-        <button class="dock-mini-btn" id="btn-more" title="Track Options">
-          <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
-        </button>
+        <span id="dock-time" class="dock-time">0:00 / 0:00</span>
+        <div class="dock-capsule-actions">
+          <button class="dock-mini-btn" id="btn-dl-track" title="Download Track Locally">
+            <svg class="ico-dl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <svg class="ico-dl-done hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"/></svg>
+          </button>
+          <button class="dock-mini-btn" id="btn-like" title="Like Track">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 0 0 0-7.78z"/></svg>
+          </button>
+          <button class="dock-mini-btn" id="btn-more" title="Track Options">
+            <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
+          </button>
+        </div>
 
         <!-- Sleek Bottom Seek Bar inside Capsule -->
         <div class="dock-seek-hit" id="dock-seek-hit" title="Click or drag to seek">
@@ -326,8 +338,12 @@
         </div>
       </div>
 
-      <!-- Right Tools: Lyrics, Queue, Volume -->
+      <!-- Right Tools: Repeat, Lyrics, Queue, Volume -->
       <div class="dock-right">
+        <button class="dock-btn dock-mode-btn" id="dock-repeat" title="Repeat: OFF" aria-label="Repeat">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>
+          <span class="repeat-one-dot hidden" id="dock-repeat-one">1</span>
+        </button>
         <button class="dock-btn" id="btn-lyrics-drawer" title="Lyrics">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M9 10h.01M14 10h.01"/></svg>
         </button>
@@ -372,7 +388,8 @@
   <div id="toast" class="toast hidden"></div>
 
   <!-- Hidden HTML5 Audio Element (Direct Ad-Free Stream) -->
-  <audio id="audio-el" preload="auto" crossorigin="anonymous"></audio>
+  <audio id="audio-el-a" preload="auto"></audio>
+  <audio id="audio-el-b" preload="auto"></audio>
 
   <script src="/app.js"></script>
 </body>
