@@ -500,6 +500,8 @@
       st.jam.code = clean;
       $("m-jam-badge").textContent = `LIVE · ${clean}`;
       $("m-jam-badge").style.color = "#ff2a2a";
+      if (st.jam._ping) clearInterval(st.jam._ping);
+      st.jam._ping = setInterval(() => { if (ws.readyState === 1) ws.send(JSON.stringify({ type: "ping", t0: Date.now() / 1000 })); }, 10000);
       renderJamTab();
     };
     ws.onmessage = (ev) => {
@@ -517,10 +519,34 @@
         st.jam.participants = msg.participants || [];
         if (msg.notice) toast(msg.notice);
         renderJamTab();
+      } else if (msg.type === "pong") {
+        const t2 = Date.now() / 1000;
+        const rtt = Math.max(0, Math.round((t2 - Number(msg.t0 || t2)) * 1000));
+        $("m-jam-badge").textContent = `LIVE · ${st.jam.code} · ${rtt}ms`;
+      } else if (msg.type === "queue_add" && msg.track) {
+        st.queue.push(msg.track);
+        st.originalQueue = st.queue.slice();
+        updateUI();
+        toast(`${msg.by} added "${msg.track.title}"`);
+      } else if ((msg.type === "queue_replace" || msg.type === "queue_updated") && Array.isArray(msg.queue)) {
+        st.queue = msg.queue.slice();
+        st.originalQueue = msg.queue.slice();
+        if (typeof msg.queueIndex === "number") st.index = msg.queueIndex;
+        updateUI();
       } else if (msg.type === "state_sync") {
         applyRemoteJam(msg.state);
       } else if (msg.type === "reaction") {
-        toast(`${msg.sender}: ${msg.emoji}`);
+        const layer = $("m-react-layer");
+        if (layer) {
+          const el = document.createElement("div");
+          el.className = "m-float-react";
+          el.style.left = `${16 + Math.random() * 68}%`;
+          el.innerHTML = `${esc(msg.emoji)}<span>${esc(msg.sender || "")}</span>`;
+          layer.appendChild(el);
+          setTimeout(() => el.remove(), 2200);
+        } else {
+          toast(`${msg.sender}: ${msg.emoji}`);
+        }
       }
     };
     ws.onclose = () => {
@@ -725,8 +751,36 @@
   };
   $("np-lyrics-close").onclick = () => $("np-lyrics-modal").classList.add("hidden");
 
+
+  function openMobileUsernameModal(force = false) {
+    const saved = localStorage.getItem("bitu_jam_name") || "";
+    if (saved && !force) { st.jam.name = saved; return; }
+    const modal = $("m-username-modal");
+    const inp = $("m-um-input");
+    const btn = $("m-um-submit");
+    if (!modal || !inp || !btn) return;
+    inp.value = saved || "";
+    modal.classList.remove("hidden");
+    setTimeout(() => inp.focus(), 40);
+    const done = () => {
+      const val = (inp.value || "").trim().slice(0, 24) || "Encore";
+      st.jam.name = val;
+      localStorage.setItem("bitu_jam_name", val);
+      modal.classList.add("hidden");
+      toast(`Username set to ${val}`);
+    };
+    btn.onclick = done;
+    inp.onkeydown = (e) => { if (e.key === "Enter") done(); };
+  }
+
   // Bootstrap
+  openMobileUsernameModal(false);
   refreshLibAndDownloads();
   loadHome();
   loadExplore();
+  const mJamCode = new URLSearchParams(location.search).get("jam");
+  if (mJamCode) {
+    switchTab("jam");
+    connectJam(mJamCode);
+  }
 })();

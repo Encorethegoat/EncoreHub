@@ -1982,10 +1982,20 @@ async def ytm_explore(mood: str = ""):
     return data
 
 
-# ----------------- Internet-Ready Jamming (WebSocket Sync Relay) -----------------
+# ----------------- Internet-Ready Jamming v2 (Delta Sync + Barrier + Fair Mix + QR + Chat) -----------------
 
 JAM_ROOMS: Dict[str, Dict[str, Any]] = {}
 _JAM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+_JAM_MAX_CLIENTS = 20
+_JAM_EMPTY_GRACE_SECS = 300  # Keep empty room alive 5 min for reconnects/refreshes
+_JAM_BARRIER_TIMEOUT_SECS = 3.0
+_JAM_CHAT_LIMIT = 30
+_JAM_QUEUE_LIMIT = 60
+_JAM_COLORS = [
+    "#ef4444", "#f59e0b", "#22c55e", "#3b82f6",
+    "#a855f7", "#ec4899", "#14b8a6", "#f97316",
+]
+_JAM_VALID_MODES = ("open", "dj", "broadcast")
 
 
 def _gen_room_code() -> str:
@@ -1996,22 +2006,144 @@ def _gen_room_code() -> str:
     return uuid.uuid4().hex[:6].upper()
 
 
+def _jam_pick_color(room: Dict[str, Any]) -> str:
+    used = {c.get("color") for c in room["clients"].values()}
+    for col in _JAM_COLORS:
+        if col not in used:
+            return col
+    return _JAM_COLORS[len(room["clients"]) % len(_JAM_COLORS)]
+
+
+def _jam_slim_track(track: Optional[Dict[str, Any]], fallback_by: str = "", fallback_color: str = "", fallback_id: str = "") -> Optional[Dict[str, Any]]:
+    if not isinstance(track, dict) or not track.get("videoId"):
+        return None
+    out = {
+        "videoId": str(track["videoId"]),
+        "title": str(track.get("title") or "Untitled")[:160],
+        "artist": str(track.get("artist") or "YouTube Music")[:140],
+        "artistId": track.get("artistId"),
+        "album": str(track.get("album") or "")[:120],
+        "duration": int(track.get("duration") or 0),
+        "year": str(track.get("year") or "")[:8],
+        "thumbnail": str(track.get("thumbnail") or f"https://i.ytimg.com/vi/{track['videoId']}/hqdefault.jpg"),
+        "source": str(track.get("source") or "ytmusic"),
+    }
+    added_by = track.get("addedBy") or fallback_by
+    added_color = track.get("addedByColor") or fallback_color
+    added_id = track.get("addedById") or fallback_id
+    if added_by:
+        out["addedBy"] = str(added_by)[:28]
+    if added_color:
+        out["addedByColor"] = str(added_color)[:16]
+    if added_id:
+        out["addedById"] = str(added_id)[:24]
+    return out
+
+
+def _jam_new_room(code: str, mode: str = "open", state: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    now = time.time()
+    clean_mode = mode if mode in _JAM_VALID_MODES else "dj"
+    src_st = state if isinstance(state, dict) else {}
+    raw_q = src_st.get("queue") or []
+    slim_q = [t for t in (_jam_slim_track(x) for x in raw_q[:_JAM_QUEUE_LIMIT]) if t is not None]
+    slim_track = _jam_slim_track(src_st.get("track"))
+    q_idx = int(src_st.get("queueIndex", -1))
+    if q_idx >= len(slim_q):
+        q_idx = 0 if slim_q else -1
+    if slim_track is None and 0 <= q_idx < len(slim_q):
+        slim_track = slim_q[q_idx]
+
+    return {
+        "code": code,
+        "host_id": None,
+        "mode": clean_mode,
+        "locked": False,
+        "seq": 1,
+        "created_at": now,
+        "last_active_at": now,
+        "empty_since": None,
+        "cleanup_task": None,
+        "prepare": None,
+        "prepare_task": None,
+        "skip_votes": {"videoId": slim_track["videoId"] if slim_track else "", "voters": set()},
+        "chat": [],
+        "state": {
+            "track": slim_track,
+            "queue": slim_q,
+            "queueIndex": q_idx,
+            "isPlaying": bool(src_st.get("isPlaying", False)),
+            "currentTime": float(src_st.get("currentTime") or 0.0),
+            "anchorServerTime": now,
+            "startAt": None,
+            "updatedAt": now,
+        },
+        "clients": {},
+    }
+
+
+def _jam_next_seq(room: Dict[str, Any]) -> int:
+    room["seq"] = int(room.get("seq", 0)) + 1
+    room["last_active_at"] = time.time()
+    return room["seq"]
+
+
+def _jam_can_control_playback(room: Dict[str, Any], cid: str) -> bool:
+    if cid == room["host_id"]:
+        return True
+    return room["mode"] == "open"
+
+
+def _jam_can_add_queue(room: Dict[str, Any], cid: str) -> bool:
+    if cid == room["host_id"]:
+        return True
+    return room["mode"] in ("open", "dj")
+
+
+def _jam_can_manage_queue(room: Dict[str, Any], cid: str) -> bool:
+    if cid == room["host_id"]:
+        return True
+    return room["mode"] == "open"
+
+
 def _room_participants(room: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [
         {
             "id": cid,
             "name": c["name"],
+            "color": c.get("color", "#f59e0b"),
             "isHost": cid == room["host_id"],
+            "rttMs": int(c.get("rttMs") or 0),
+            "status": c.get("status", "synced"),
         }
         for cid, c in room["clients"].items()
     ]
 
 
+def _jam_skip_vote_info(room: Dict[str, Any]) -> Dict[str, Any]:
+    sv = room.get("skip_votes") or {"videoId": "", "voters": set()}
+    n = max(1, len(room["clients"]))
+    needed = (n // 2) + 1
+    return {
+        "videoId": sv.get("videoId", ""),
+        "count": len(sv.get("voters") or ()),
+        "needed": needed,
+        "voters": list(sv.get("voters") or ()),
+    }
+
+
 def _computed_state(room: Dict[str, Any]) -> Dict[str, Any]:
+    now = time.time()
     st = dict(room["state"])
-    if st.get("isPlaying") and st.get("updatedAt"):
-        elapsed = max(0.0, time.time() - float(st["updatedAt"]))
-        st["currentTime"] = float(st.get("currentTime") or 0.0) + elapsed
+    anchor = float(st.get("anchorServerTime") or st.get("updatedAt") or now)
+    start_at = st.get("startAt")
+    if st.get("isPlaying"):
+        if start_at and now < float(start_at):
+            pass  # Waiting for scheduled start
+        else:
+            ref = float(start_at) if start_at and float(start_at) >= anchor else anchor
+            elapsed = max(0.0, now - ref)
+            st["currentTime"] = float(st.get("currentTime") or 0.0) + elapsed
+            st["anchorServerTime"] = now
     return st
 
 
@@ -2028,33 +2160,394 @@ async def _jam_broadcast(room: Dict[str, Any], payload: Dict[str, Any], exclude_
         room["clients"].pop(cid, None)
 
 
+def _jam_cancel_prepare(room: Dict[str, Any]) -> None:
+    task = room.get("prepare_task")
+    if task and not task.done():
+        task.cancel()
+    room["prepare_task"] = None
+    room["prepare"] = None
+
+
+async def _jam_emit_track_start(room: Dict[str, Any], prepare_id: str) -> None:
+    prep = room.get("prepare")
+    if not prep or prep.get("id") != prepare_id:
+        return
+    now = time.time()
+    lead = 0.06 if len(room["clients"]) <= 1 else 0.25
+    start_at = now + lead
+    st = room["state"]
+    st["anchorServerTime"] = start_at
+    st["startAt"] = start_at
+    st["updatedAt"] = now
+    seq = _jam_next_seq(room)
+    target_pos = float(st.get("currentTime") or 0.0)
+    is_playing = bool(st.get("isPlaying", True))
+    vid = prep.get("videoId", "")
+    room["prepare"] = None
+    room["prepare_task"] = None
+    for c in room["clients"].values():
+        c["status"] = "synced" if is_playing else "paused"
+    await _jam_broadcast(
+        room,
+        {
+            "type": "track_start",
+            "seq": seq,
+            "prepareId": prepare_id,
+            "videoId": vid,
+            "position": target_pos,
+            "isPlaying": is_playing,
+            "startAt": start_at,
+            "serverTime": now,
+            "participants": _room_participants(room),
+        },
+    )
+
+
+async def _jam_begin_track_change(
+    room: Dict[str, Any],
+    track: Optional[Dict[str, Any]],
+    queue_index: int,
+    position: float,
+    is_playing: bool,
+    by_name: str,
+    origin_event: str = "",
+) -> None:
+    _jam_cancel_prepare(room)
+    now = time.time()
+    st = room["state"]
+    slim = _jam_slim_track(track)
+    if slim is None and 0 <= queue_index < len(st["queue"]):
+        slim = st["queue"][queue_index]
+    st["track"] = slim
+    st["queueIndex"] = queue_index
+    st["currentTime"] = max(0.0, float(position or 0.0))
+    st["isPlaying"] = bool(is_playing)
+    st["anchorServerTime"] = now
+    st["startAt"] = None
+    st["updatedAt"] = now
+
+    vid = slim["videoId"] if slim else ""
+    room["skip_votes"] = {"videoId": vid, "voters": set()}
+    seq = _jam_next_seq(room)
+
+    # Mark everyone buffering if preparing to play a track
+    if slim and is_playing:
+        prep_id = uuid.uuid4().hex[:8]
+        room["prepare"] = {
+            "id": prep_id,
+            "videoId": vid,
+            "readyIds": set(),
+        }
+        for c in room["clients"].values():
+            c["status"] = "buffering"
+
+        await _jam_broadcast(
+            room,
+            {
+                "type": "track_prepare",
+                "seq": seq,
+                "prepareId": prep_id,
+                "track": slim,
+                "queueIndex": queue_index,
+                "position": st["currentTime"],
+                "isPlaying": True,
+                "by": by_name,
+                "originEvent": origin_event,
+                "deadlineSecs": _JAM_BARRIER_TIMEOUT_SECS,
+                "skipVotes": _jam_skip_vote_info(room),
+                "serverTime": now,
+                "participants": _room_participants(room),
+            },
+        )
+
+        # Solo room starts right away; multi-client room waits up to 3.0s for client_ready
+        if len(room["clients"]) <= 1:
+            await _jam_emit_track_start(room, prep_id)
+        else:
+            async def _barrier_timer(pid: str):
+                try:
+                    await asyncio.sleep(_JAM_BARRIER_TIMEOUT_SECS)
+                    await _jam_emit_track_start(room, pid)
+                except asyncio.CancelledError:
+                    pass
+
+            room["prepare_task"] = asyncio.create_task(_barrier_timer(prep_id))
+    else:
+        for c in room["clients"].values():
+            c["status"] = "paused"
+        await _jam_broadcast(
+            room,
+            {
+                "type": "track_change",
+                "seq": seq,
+                "track": slim,
+                "queueIndex": queue_index,
+                "position": st["currentTime"],
+                "isPlaying": False,
+                "by": by_name,
+                "originEvent": origin_event,
+                "skipVotes": _jam_skip_vote_info(room),
+                "serverTime": now,
+                "participants": _room_participants(room),
+            },
+        )
+
+
+async def _jam_broadcast_participants(room: Dict[str, Any], notice: str = "") -> None:
+    payload = {
+        "type": "participants",
+        "seq": _jam_next_seq(room),
+        "hostId": room["host_id"],
+        "mode": room["mode"],
+        "hostOnly": room["mode"] != "open",
+        "locked": bool(room.get("locked", False)),
+        "participants": _room_participants(room),
+        "skipVotes": _jam_skip_vote_info(room),
+    }
+    if notice:
+        payload["notice"] = notice
+    await _jam_broadcast(room, payload)
+
+
+# ---- Pure-Python Zero-Dependency QR Code SVG Encoder (ISO/IEC 18004, ECC M, Ver 1..6) ----
+_QR_GF_EXP = [0] * 512
+_QR_GF_LOG = [0] * 256
+_qr_x = 1
+for _qr_i in range(255):
+    _QR_GF_EXP[_qr_i] = _qr_x
+    _QR_GF_LOG[_qr_x] = _qr_i
+    _qr_x <<= 1
+    if _qr_x & 0x100:
+        _qr_x ^= 0x11D
+for _qr_i in range(255, 512):
+    _QR_GF_EXP[_qr_i] = _QR_GF_EXP[_qr_i - 255]
+
+_QR_VER_M = [
+    (1, 21, 16, 10, 1, 16, 0, 0, []),
+    (2, 25, 28, 16, 1, 28, 0, 0, [6, 18]),
+    (3, 29, 44, 26, 1, 44, 0, 0, [6, 22]),
+    (4, 33, 64, 18, 2, 32, 0, 0, [6, 26]),
+    (5, 37, 86, 24, 2, 43, 0, 0, [6, 30]),
+    (6, 41, 108, 16, 4, 27, 0, 0, [6, 34]),
+]
+
+
+def _qr_gf_mul(a: int, b: int) -> int:
+    return 0 if (a == 0 or b == 0) else _QR_GF_EXP[_QR_GF_LOG[a] + _QR_GF_LOG[b]]
+
+
+def _qr_rs_encode(data: List[int], ec_len: int) -> List[int]:
+    gen = [1]
+    for i in range(ec_len):
+        nxt = [0] * (len(gen) + 1)
+        f = _QR_GF_EXP[i]
+        for j, coef in enumerate(gen):
+            nxt[j] ^= coef
+            nxt[j + 1] ^= _qr_gf_mul(coef, f)
+        gen = nxt
+    buf = list(data) + [0] * ec_len
+    for i in range(len(data)):
+        coef = buf[i]
+        if coef:
+            for j in range(1, len(gen)):
+                buf[i + j] ^= _qr_gf_mul(gen[j], coef)
+    return buf[len(data):]
+
+
+def _qr_bch_format(data5: int) -> int:
+    val = data5 << 10
+    for i in range(4, -1, -1):
+        if val & (1 << (i + 10)):
+            val ^= 0x537 << i
+    return ((data5 << 10) | val) ^ 0x5412
+
+
+def _make_qr_svg(text: str, module_px: int = 6, border: int = 3) -> str:
+    raw = text.encode("utf-8")
+    spec = None
+    for s in _QR_VER_M:
+        if len(raw) <= s[2] - 2:
+            spec = s
+            break
+    if spec is None:
+        raw = raw[:_QR_VER_M[-1][2] - 2]
+        spec = _QR_VER_M[-1]
+
+    ver, size, total_dcw, ec_len, g1_cnt, g1_len, g2_cnt, g2_len, align = spec
+    bits = [0, 1, 0, 0] + [(len(raw) >> i) & 1 for i in range(7, -1, -1)]
+    for b in raw:
+        bits.extend((b >> i) & 1 for i in range(7, -1, -1))
+    bits.extend([0] * min(4, total_dcw * 8 - len(bits)))
+    while len(bits) % 8 != 0:
+        bits.append(0)
+    data_cw = [sum(bits[i + j] << (7 - j) for j in range(8)) for i in range(0, len(bits), 8)]
+    pad_t = 0
+    while len(data_cw) < total_dcw:
+        data_cw.append(0xEC if pad_t == 0 else 0x11)
+        pad_t ^= 1
+
+    d_blocks, e_blocks, pos = [], [], 0
+    for cnt, blen in ((g1_cnt, g1_len), (g2_cnt, g2_len)):
+        for _ in range(cnt):
+            blk = data_cw[pos:pos + blen]
+            pos += blen
+            d_blocks.append(blk)
+            e_blocks.append(_qr_rs_encode(blk, ec_len))
+
+    stream_cw = []
+    for i in range(max(len(b) for b in d_blocks)):
+        for blk in d_blocks:
+            if i < len(blk):
+                stream_cw.append(blk[i])
+    for i in range(ec_len):
+        for blk in e_blocks:
+            stream_cw.append(blk[i])
+    stream_bits = [(cw >> i) & 1 for cw in stream_cw for i in range(7, -1, -1)]
+
+    mat = [[0] * size for _ in range(size)]
+    resv = [[False] * size for _ in range(size)]
+
+    def set_m(r: int, c: int, val: int) -> None:
+        if 0 <= r < size and 0 <= c < size:
+            mat[r][c] = val
+            resv[r][c] = True
+
+    for fr, fc in ((0, 0), (0, size - 7), (size - 7, 0)):
+        for r in range(-1, 8):
+            for c in range(-1, 8):
+                rr, cc = fr + r, fc + c
+                if 0 <= rr < size and 0 <= cc < size:
+                    dark = (0 <= r <= 6 and 0 <= c <= 6) and (r in (0, 6) or c in (0, 6) or (2 <= r <= 4 and 2 <= c <= 4))
+                    set_m(rr, cc, 1 if dark else 0)
+
+    for ar in align:
+        for ac in align:
+            if resv[ar][ac]:
+                continue
+            for r in range(-2, 3):
+                for c in range(-2, 3):
+                    set_m(ar + r, ac + c, 1 if (abs(r) == 2 or abs(c) == 2 or (r == 0 and c == 0)) else 0)
+
+    for i in range(8, size - 8):
+        set_m(6, i, 1 if i % 2 == 0 else 0)
+        set_m(i, 6, 1 if i % 2 == 0 else 0)
+    set_m(4 * ver + 9, 8, 1)
+
+    for i in range(9):
+        if i != 6:
+            resv[8][i] = True
+            resv[i][8] = True
+    for i in range(8):
+        resv[8][size - 1 - i] = True
+        resv[size - 1 - i][8] = True
+
+    bidx, col, upward = 0, size - 1, True
+    while col > 0:
+        if col == 6:
+            col -= 1
+        rows = range(size - 1, -1, -1) if upward else range(size)
+        for r in rows:
+            for dc in (0, -1):
+                c = col + dc
+                if not resv[r][c]:
+                    mat[r][c] = stream_bits[bidx] if bidx < len(stream_bits) else 0
+                    bidx += 1
+        upward = not upward
+        col -= 2
+
+    best_m, best_p = None, 10**9
+    for mid in range(8):
+        m = [row[:] for row in mat]
+        for r in range(size):
+            for c in range(size):
+                if resv[r][c]:
+                    continue
+                if mid == 0: fl = (r + c) % 2 == 0
+                elif mid == 1: fl = r % 2 == 0
+                elif mid == 2: fl = c % 3 == 0
+                elif mid == 3: fl = (r + c) % 3 == 0
+                elif mid == 4: fl = (r // 2 + c // 3) % 2 == 0
+                elif mid == 5: fl = ((r * c) % 2 + (r * c) % 3) == 0
+                elif mid == 6: fl = ((r * c) % 2 + (r * c) % 3) % 2 == 0
+                else: fl = ((r + c) % 2 + (r * c) % 3) % 2 == 0
+                if fl:
+                    m[r][c] ^= 1
+        fmt = _qr_bch_format((0b00 << 3) | mid)
+        for i in range(15):
+            bit = (fmt >> i) & 1
+            if i < 6: m[i][8] = bit
+            elif i < 8: m[i + 1][8] = bit
+            elif i == 8: m[8][7] = bit
+            else: m[8][14 - i] = bit
+        for i in range(15):
+            bit = (fmt >> i) & 1
+            if i < 8: m[8][size - 1 - i] = bit
+            else: m[size - 15 + i][8] = bit
+
+        pen = 0
+        for r in range(size):
+            run = 1
+            for c in range(1, size):
+                if m[r][c] == m[r][c - 1]:
+                    run += 1
+                    if run == 5: pen += 3
+                    elif run > 5: pen += 1
+                else:
+                    run = 1
+        for c in range(size):
+            run = 1
+            for r in range(1, size):
+                if m[r][c] == m[r - 1][c]:
+                    run += 1
+                    if run == 5: pen += 3
+                    elif run > 5: pen += 1
+                else:
+                    run = 1
+        for r in range(size - 1):
+            for c in range(size - 1):
+                v = m[r][c]
+                if m[r][c + 1] == v and m[r + 1][c] == v and m[r + 1][c + 1] == v:
+                    pen += 3
+        if pen < best_p:
+            best_p, best_m = pen, m
+
+    dim = (size + 2 * border) * module_px
+    paths = []
+    for r in range(size):
+        for c in range(size):
+            if best_m[r][c]:
+                x = (c + border) * module_px
+                y = (r + border) * module_px
+                paths.append(f"M{x},{y}h{module_px}v{module_px}h-{module_px}z")
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {dim} {dim}" '
+        f'width="{dim}" height="{dim}" shape-rendering="crispEdges">'
+        f'<rect width="100%" height="100%" fill="#ffffff"/>'
+        f'<path d="{"".join(paths)}" fill="#0b0b0b"/></svg>'
+    )
+
+
+@app.get("/api/jam/qr")
+async def jam_qr_svg(data: str = Query(..., min_length=1, max_length=120)):
+    svg = _make_qr_svg(data.strip())
+    return Response(content=svg, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=3600"})
+
+
 class CreateJamReq(BaseModel):
     hostName: str = "Host"
-    hostOnly: bool = False
+    mode: str = "open"
+    hostOnly: Optional[bool] = None
     state: Optional[Dict[str, Any]] = None
 
 
 @app.post("/api/jam/create")
 async def create_jam_room(body: CreateJamReq):
     code = _gen_room_code()
-    init_state = body.state or {
-        "track": None,
-        "queue": [],
-        "queueIndex": -1,
-        "isPlaying": False,
-        "currentTime": 0.0,
-        "updatedAt": time.time(),
-    }
-    init_state["updatedAt"] = time.time()
-    JAM_ROOMS[code] = {
-        "code": code,
-        "host_id": None,
-        "host_only": bool(body.hostOnly),
-        "created_at": time.time(),
-        "state": init_state,
-        "clients": {},
-    }
-    return {"ok": True, "code": code}
+    mode = body.mode if body.mode in _JAM_VALID_MODES else ("dj" if body.hostOnly else "dj")
+    if body.hostOnly is True and body.mode not in _JAM_VALID_MODES:
+        mode = "dj"
+    JAM_ROOMS[code] = _jam_new_room(code, mode=mode, state=body.state)
+    return {"ok": True, "code": code, "mode": mode}
 
 
 @app.get("/api/jam/rooms/{room_code}")
@@ -2066,9 +2559,13 @@ async def inspect_jam_room(room_code: str):
     return {
         "ok": True,
         "code": code,
-        "hostOnly": room["host_only"],
+        "mode": room["mode"],
+        "hostOnly": room["mode"] != "open",
+        "locked": bool(room.get("locked", False)),
+        "seq": room["seq"],
         "participants": _room_participants(room),
         "state": _computed_state(room),
+        "skipVotes": _jam_skip_vote_info(room),
     }
 
 
@@ -2079,61 +2576,82 @@ async def jam_websocket(
     name: str = "Listener",
     client_id: str = "",
     create: int = 0,
+    mode: str = "open",
 ):
     await websocket.accept()
     code = room_code.strip().upper()
-    cid = (client_id or uuid.uuid4().hex[:10]).strip()
+    cid = (client_id or uuid.uuid4().hex[:10]).strip()[:24]
     display_name = (name or "Listener").strip()[:28] or "Listener"
 
     room = JAM_ROOMS.get(code)
     if room is None:
         if create:
-            room = {
-                "code": code,
-                "host_id": cid,
-                "host_only": False,
-                "created_at": time.time(),
-                "state": {
-                    "track": None,
-                    "queue": [],
-                    "queueIndex": -1,
-                    "isPlaying": False,
-                    "currentTime": 0.0,
-                    "updatedAt": time.time(),
-                },
-                "clients": {},
-            }
+            room = _jam_new_room(code, mode=mode if mode in _JAM_VALID_MODES else "dj")
             JAM_ROOMS[code] = room
         else:
             await websocket.send_json({"type": "error", "message": f"Room {code} not found"})
             await websocket.close(code=4004)
             return
 
+    # Cancel empty-room cleanup timer if rejoining within grace period
+    ctask = room.get("cleanup_task")
+    if ctask and not ctask.done():
+        ctask.cancel()
+        room["cleanup_task"] = None
+    room["empty_since"] = None
+
+    # Enforce lock & room capacity (allow existing client_id to reconnect)
+    if cid not in room["clients"]:
+        if room.get("locked") and room["host_id"] is not None:
+            await websocket.send_json({"type": "error", "message": f"Room {code} is locked by the host"})
+            await websocket.close(code=4003)
+            return
+        if len(room["clients"]) >= _JAM_MAX_CLIENTS:
+            await websocket.send_json({"type": "error", "message": f"Room {code} is full ({_JAM_MAX_CLIENTS} max)"})
+            await websocket.close(code=4005)
+            return
+
     if not room["host_id"] or room["host_id"] not in room["clients"]:
         room["host_id"] = cid
 
-    room["clients"][cid] = {"ws": websocket, "name": display_name}
+    color = room["clients"].get(cid, {}).get("color") or _jam_pick_color(room)
+    room["clients"][cid] = {
+        "ws": websocket,
+        "name": display_name,
+        "color": color,
+        "rttMs": 0,
+        "status": "synced" if room["state"]["isPlaying"] else "paused",
+        "joinedAt": time.time(),
+    }
 
-    # Send full snapshot to the newly joined client
     await websocket.send_json({
         "type": "welcome",
         "code": code,
         "clientId": cid,
+        "color": color,
         "isHost": cid == room["host_id"],
-        "hostOnly": room["host_only"],
+        "mode": room["mode"],
+        "hostOnly": room["mode"] != "open",
+        "locked": bool(room.get("locked", False)),
+        "seq": room["seq"],
         "participants": _room_participants(room),
         "state": _computed_state(room),
+        "skipVotes": _jam_skip_vote_info(room),
+        "chat": room["chat"][-_JAM_CHAT_LIMIT:],
         "serverTime": time.time(),
     })
 
-    # Notify everyone else of updated participant list
     await _jam_broadcast(
         room,
         {
             "type": "participants",
+            "seq": _jam_next_seq(room),
             "hostId": room["host_id"],
-            "hostOnly": room["host_only"],
+            "mode": room["mode"],
+            "hostOnly": room["mode"] != "open",
+            "locked": bool(room.get("locked", False)),
             "participants": _room_participants(room),
+            "skipVotes": _jam_skip_vote_info(room),
             "notice": f"{display_name} joined the Jam",
         },
         exclude_id=cid,
@@ -2143,97 +2661,491 @@ async def jam_websocket(
         while True:
             msg = await websocket.receive_json()
             mtype = msg.get("type")
+            now = time.time()
 
             if mtype == "ping":
-                await websocket.send_json({"type": "pong", "serverTime": time.time()})
+                await websocket.send_json({
+                    "type": "pong",
+                    "t0": msg.get("t0"),
+                    "serverTime": now,
+                })
+
+            elif mtype == "client_telemetry":
+                cl = room["clients"].get(cid)
+                if cl:
+                    rtt = msg.get("rttMs")
+                    status = msg.get("status")
+                    changed = False
+                    if isinstance(rtt, (int, float)) and 0 <= rtt < 15000:
+                        cl["rttMs"] = int(rtt)
+                        changed = True
+                    if status in ("synced", "buffering", "paused", "ready", "degraded") and cl["status"] != status:
+                        cl["status"] = status
+                        changed = True
+                    if changed:
+                        await _jam_broadcast(
+                            room,
+                            {
+                                "type": "telemetry",
+                                "participants": _room_participants(room),
+                            },
+                        )
+
+            elif mtype == "resync_request":
+                await websocket.send_json({
+                    "type": "state_sync",
+                    "seq": _jam_next_seq(room),
+                    "by": "Resync",
+                    "state": _computed_state(room),
+                    "serverTime": time.time(),
+                })
+
+            elif mtype == "heartbeat_snapshot":
+                if _jam_can_control_playback(room, cid) and isinstance(msg.get("state"), dict):
+                    st_in = msg["state"]
+                    room["state"]["track"] = _jam_slim_track(st_in.get("track")) or room["state"].get("track")
+                    room["state"]["queueIndex"] = int(st_in.get("queueIndex", room["state"].get("queueIndex", -1)))
+                    room["state"]["isPlaying"] = bool(st_in.get("isPlaying", room["state"].get("isPlaying", False)))
+                    room["state"]["currentTime"] = float(st_in.get("currentTime") or 0.0)
+                    room["state"]["anchorServerTime"] = now
+                    room["state"]["startAt"] = None
+                    room["state"]["updatedAt"] = now
+                    await _jam_broadcast(
+                        room,
+                        {
+                            "type": "heartbeat",
+                            "seq": _jam_next_seq(room),
+                            "state": _computed_state(room),
+                            "serverTime": now,
+                        },
+                        exclude_id=cid,
+                    )
+
+            elif mtype == "restore":
+                # Self-healing restore when host reconnects after a Render sleep/restart into an empty room
+                if cid == room["host_id"] and msg.get("state") and not room["state"].get("track"):
+                    st_in = msg.get("state") or {}
+                    raw_q = st_in.get("queue") or []
+                    slim_q = [t for t in (_jam_slim_track(x) for x in raw_q[:_JAM_QUEUE_LIMIT]) if t is not None]
+                    slim_t = _jam_slim_track(st_in.get("track"))
+                    q_idx = int(st_in.get("queueIndex", -1))
+                    room["state"] = {
+                        "track": slim_t,
+                        "queue": slim_q,
+                        "queueIndex": q_idx,
+                        "isPlaying": bool(st_in.get("isPlaying", False)),
+                        "currentTime": float(st_in.get("currentTime") or 0.0),
+                        "anchorServerTime": now,
+                        "startAt": None,
+                        "updatedAt": now,
+                    }
+                    if msg.get("mode") in _JAM_VALID_MODES:
+                        room["mode"] = msg["mode"]
+                    await _jam_broadcast(
+                        room,
+                        {
+                            "type": "state_sync",
+                            "seq": _jam_next_seq(room),
+                            "by": display_name,
+                            "state": _computed_state(room),
+                            "serverTime": now,
+                        },
+                        exclude_id=cid,
+                    )
+
+            elif mtype == "play":
+                if not _jam_can_control_playback(room, cid):
+                    await websocket.send_json({"type": "notice", "message": "DJ Queue: only host can control playback"})
+                    continue
+                pos = max(0.0, float(msg.get("position", room["state"].get("currentTime") or 0.0)))
+                start_at = now + (0.05 if len(room["clients"]) <= 1 else 0.14)
+                room["state"]["isPlaying"] = True
+                room["state"]["currentTime"] = pos
+                room["state"]["anchorServerTime"] = start_at
+                room["state"]["startAt"] = start_at
+                room["state"]["updatedAt"] = now
+                for c in room["clients"].values():
+                    c["status"] = "synced"
+                await _jam_broadcast(
+                    room,
+                    {
+                        "type": "play",
+                        "seq": _jam_next_seq(room),
+                        "position": pos,
+                        "startAt": start_at,
+                        "by": display_name,
+                        "originEvent": str(msg.get("originEvent") or ""),
+                        "serverTime": now,
+                    },
+                    exclude_id=cid,
+                )
+
+            elif mtype == "pause":
+                if not _jam_can_control_playback(room, cid):
+                    await websocket.send_json({"type": "notice", "message": "DJ Queue: only host can pause"})
+                    continue
+                pos = max(0.0, float(msg.get("position", room["state"].get("currentTime") or 0.0)))
+                room["state"]["isPlaying"] = False
+                room["state"]["currentTime"] = pos
+                room["state"]["anchorServerTime"] = now
+                room["state"]["startAt"] = None
+                room["state"]["updatedAt"] = now
+                for c in room["clients"].values():
+                    c["status"] = "paused"
+                await _jam_broadcast(
+                    room,
+                    {
+                        "type": "pause",
+                        "seq": _jam_next_seq(room),
+                        "position": pos,
+                        "by": display_name,
+                        "originEvent": str(msg.get("originEvent") or ""),
+                        "serverTime": now,
+                    },
+                    exclude_id=cid,
+                )
+
+            elif mtype == "seek":
+                if not _jam_can_control_playback(room, cid):
+                    await websocket.send_json({"type": "notice", "message": "DJ Queue: only host can seek"})
+                    continue
+                pos = max(0.0, float(msg.get("position") or 0.0))
+                room["state"]["currentTime"] = pos
+                room["state"]["anchorServerTime"] = now
+                room["state"]["startAt"] = None
+                room["state"]["updatedAt"] = now
+                await _jam_broadcast(
+                    room,
+                    {
+                        "type": "seek",
+                        "seq": _jam_next_seq(room),
+                        "position": pos,
+                        "isPlaying": room["state"]["isPlaying"],
+                        "by": display_name,
+                        "originEvent": str(msg.get("originEvent") or ""),
+                        "serverTime": now,
+                    },
+                    exclude_id=cid,
+                )
+
+            elif mtype == "track_change":
+                if not _jam_can_control_playback(room, cid):
+                    await websocket.send_json({"type": "notice", "message": "DJ Queue: use Vote Skip or wait for host"})
+                    continue
+                tr = msg.get("track")
+                q_idx = int(msg.get("queueIndex", room["state"].get("queueIndex", -1)))
+                pos = max(0.0, float(msg.get("position") or 0.0))
+                is_play = bool(msg.get("isPlaying", True))
+                # Ensure track exists in queue if index is missing
+                q = room["state"]["queue"]
+                if isinstance(tr, dict) and tr.get("videoId"):
+                    existing_idx = next((i for i, x in enumerate(q) if x.get("videoId") == tr["videoId"]), -1)
+                    if existing_idx >= 0:
+                        q_idx = existing_idx
+                    elif 0 <= q_idx <= len(q):
+                        slim = _jam_slim_track(tr, display_name, color, cid)
+                        if slim:
+                            q.insert(q_idx, slim)
+                            del q[_JAM_QUEUE_LIMIT:]
+                await _jam_begin_track_change(
+                    room,
+                    tr,
+                    q_idx,
+                    pos,
+                    is_play,
+                    display_name,
+                    origin_event=str(msg.get("originEvent") or ""),
+                )
+
+            elif mtype == "client_ready":
+                prep = room.get("prepare")
+                prep_id = str(msg.get("prepareId") or "")
+                if prep and prep.get("id") == prep_id:
+                    prep["readyIds"].add(cid)
+                    if cid in room["clients"]:
+                        room["clients"][cid]["status"] = "ready"
+                    if all(uid in prep["readyIds"] for uid in room["clients"].keys()):
+                        await _jam_emit_track_start(room, prep_id)
+
+            elif mtype == "queue_add" or mtype == "add_track":
+                if not _jam_can_add_queue(room, cid):
+                    await websocket.send_json({"type": "notice", "message": "Broadcast mode: queue is locked"})
+                    continue
+                slim = _jam_slim_track(msg.get("track"), display_name, color, cid)
+                if slim:
+                    q = list(room["state"].get("queue") or [])
+                    if len(q) >= _JAM_QUEUE_LIMIT:
+                        await websocket.send_json({"type": "notice", "message": f"Queue limit reached ({_JAM_QUEUE_LIMIT})"})
+                        continue
+                    q.append(slim)
+                    room["state"]["queue"] = q
+                    seq = _jam_next_seq(room)
+                    await _jam_broadcast(
+                        room,
+                        {
+                            "type": "queue_add",
+                            "seq": seq,
+                            "by": display_name,
+                            "track": slim,
+                            "index": len(q) - 1,
+                        },
+                    )
+
+            elif mtype == "queue_remove":
+                q = list(room["state"].get("queue") or [])
+                idx = int(msg.get("index", -1))
+                if not (0 <= idx < len(q)):
+                    continue
+                target_item = q[idx]
+                owns_item = target_item.get("addedById") == cid
+                if not (_jam_can_manage_queue(room, cid) or (room["mode"] == "dj" and owns_item)):
+                    await websocket.send_json({"type": "notice", "message": "You can only remove your own queued tracks"})
+                    continue
+                if idx == room["state"]["queueIndex"]:
+                    await websocket.send_json({"type": "notice", "message": "Skip the playing track instead of removing it"})
+                    continue
+                removed = q.pop(idx)
+                if idx < room["state"]["queueIndex"]:
+                    room["state"]["queueIndex"] -= 1
+                room["state"]["queue"] = q
+                await _jam_broadcast(
+                    room,
+                    {
+                        "type": "queue_remove",
+                        "seq": _jam_next_seq(room),
+                        "index": idx,
+                        "videoId": removed.get("videoId"),
+                        "queueIndex": room["state"]["queueIndex"],
+                        "by": display_name,
+                    },
+                )
+
+            elif mtype == "queue_move":
+                if not _jam_can_manage_queue(room, cid):
+                    await websocket.send_json({"type": "notice", "message": "Only host can reorder in DJ/Broadcast mode"})
+                    continue
+                q = list(room["state"].get("queue") or [])
+                f_idx = int(msg.get("fromIndex", -1))
+                t_idx = int(msg.get("toIndex", -1))
+                cur_idx = room["state"]["queueIndex"]
+                if 0 <= f_idx < len(q) and 0 <= t_idx < len(q) and f_idx != t_idx and f_idx != cur_idx and t_idx > cur_idx:
+                    item = q.pop(f_idx)
+                    q.insert(t_idx, item)
+                    room["state"]["queue"] = q
+                    await _jam_broadcast(
+                        room,
+                        {
+                            "type": "queue_move",
+                            "seq": _jam_next_seq(room),
+                            "fromIndex": f_idx,
+                            "toIndex": t_idx,
+                            "by": display_name,
+                        },
+                    )
+
+            elif mtype == "queue_replace":
+                if not _jam_can_manage_queue(room, cid):
+                    await websocket.send_json({"type": "notice", "message": "Only host can shuffle/replace the queue"})
+                    continue
+                raw_q = msg.get("queue") or []
+                slim_q = [t for t in (_jam_slim_track(x) for x in raw_q[:_JAM_QUEUE_LIMIT]) if t is not None]
+                q_idx = int(msg.get("queueIndex", room["state"].get("queueIndex", 0)))
+                if q_idx >= len(slim_q):
+                    q_idx = 0 if slim_q else -1
+                room["state"]["queue"] = slim_q
+                room["state"]["queueIndex"] = q_idx
+                if 0 <= q_idx < len(slim_q):
+                    room["state"]["track"] = slim_q[q_idx]
+                await _jam_broadcast(
+                    room,
+                    {
+                        "type": "queue_replace",
+                        "seq": _jam_next_seq(room),
+                        "queue": slim_q,
+                        "queueIndex": q_idx,
+                        "label": str(msg.get("label") or "Queue updated")[:60],
+                        "by": display_name,
+                    },
+                )
+
+            elif mtype == "queue_clear_upcoming":
+                if cid != room["host_id"]:
+                    continue
+                cur_idx = room["state"]["queueIndex"]
+                if cur_idx >= 0:
+                    room["state"]["queue"] = room["state"]["queue"][:cur_idx + 1]
+                else:
+                    room["state"]["queue"] = []
+                await _jam_broadcast(
+                    room,
+                    {
+                        "type": "queue_replace",
+                        "seq": _jam_next_seq(room),
+                        "queue": room["state"]["queue"],
+                        "queueIndex": room["state"]["queueIndex"],
+                        "label": "Upcoming queue cleared",
+                        "by": display_name,
+                    },
+                )
+
+            elif mtype == "vote_skip":
+                q = room["state"]["queue"]
+                cur_idx = room["state"]["queueIndex"]
+                next_idx = cur_idx + 1
+                if next_idx >= len(q):
+                    await websocket.send_json({"type": "notice", "message": "No upcoming track to skip to"})
+                    continue
+                # Host or Open Jam advances immediately
+                if _jam_can_control_playback(room, cid):
+                    await _jam_begin_track_change(room, q[next_idx], next_idx, 0.0, True, display_name)
+                    continue
+                if room["mode"] == "broadcast":
+                    await websocket.send_json({"type": "notice", "message": "Skip voting disabled in Broadcast mode"})
+                    continue
+                sv = room["skip_votes"]
+                cur_vid = room["state"]["track"]["videoId"] if room["state"].get("track") else ""
+                if sv.get("videoId") != cur_vid:
+                    sv["videoId"] = cur_vid
+                    sv["voters"] = set()
+                if cid in sv["voters"]:
+                    sv["voters"].discard(cid)
+                else:
+                    sv["voters"].add(cid)
+                info = _jam_skip_vote_info(room)
+                if info["count"] >= info["needed"]:
+                    await _jam_broadcast(room, {"type": "notice", "message": f"Vote skip passed ({info['count']}/{info['needed']})"})
+                    await _jam_begin_track_change(room, q[next_idx], next_idx, 0.0, True, "Vote Skip")
+                else:
+                    await _jam_broadcast(room, {"type": "skip_votes", "skipVotes": info, "by": display_name})
 
             elif mtype == "sync_state":
-                if room["host_only"] and cid != room["host_id"]:
-                    await websocket.send_json({
-                        "type": "notice",
-                        "message": "Host-only controls enabled",
-                    })
+                # Legacy full-snapshot compat fallback
+                if not _jam_can_control_playback(room, cid):
                     continue
-                st = msg.get("state") or {}
+                st_in = msg.get("state") or {}
+                raw_q = st_in.get("queue") or []
+                slim_q = [t for t in (_jam_slim_track(x) for x in raw_q[:_JAM_QUEUE_LIMIT]) if t is not None]
                 room["state"] = {
-                    "track": st.get("track"),
-                    "queue": (st.get("queue") or [])[:50],
-                    "queueIndex": int(st.get("queueIndex", -1)),
-                    "isPlaying": bool(st.get("isPlaying", False)),
-                    "currentTime": float(st.get("currentTime") or 0.0),
-                    "updatedAt": time.time(),
+                    "track": _jam_slim_track(st_in.get("track")),
+                    "queue": slim_q,
+                    "queueIndex": int(st_in.get("queueIndex", -1)),
+                    "isPlaying": bool(st_in.get("isPlaying", False)),
+                    "currentTime": float(st_in.get("currentTime") or 0.0),
+                    "anchorServerTime": now,
+                    "startAt": None,
+                    "updatedAt": now,
                 }
                 await _jam_broadcast(
                     room,
                     {
                         "type": "state_sync",
+                        "seq": _jam_next_seq(room),
                         "by": display_name,
                         "state": room["state"],
-                        "serverTime": time.time(),
+                        "serverTime": now,
                     },
                     exclude_id=cid,
                 )
 
-            elif mtype == "add_track":
-                track = msg.get("track")
-                if isinstance(track, dict) and track.get("videoId"):
-                    track = dict(track)
-                    track["addedBy"] = display_name
-                    q = list(room["state"].get("queue") or [])
-                    q.append(track)
-                    room["state"]["queue"] = q[:50]
-                    await _jam_broadcast(
-                        room,
-                        {
-                            "type": "queue_updated",
-                            "by": display_name,
-                            "track": track,
-                            "queue": room["state"]["queue"],
-                        },
-                    )
-
             elif mtype == "reaction":
-                emoji = str(msg.get("emoji") or "🔥")[:4]
+                emoji = str(msg.get("emoji") or "🔥")[:6]
                 await _jam_broadcast(
                     room,
-                    {"type": "reaction", "emoji": emoji, "sender": display_name},
+                    {
+                        "type": "reaction",
+                        "emoji": emoji,
+                        "sender": display_name,
+                        "color": color,
+                    },
                 )
+
+            elif mtype == "chat_send":
+                txt = str(msg.get("text") or "").strip()[:240]
+                if txt:
+                    entry = {
+                        "id": uuid.uuid4().hex[:8],
+                        "sender": display_name,
+                        "senderId": cid,
+                        "color": color,
+                        "text": txt,
+                        "ts": now,
+                    }
+                    room["chat"].append(entry)
+                    if len(room["chat"]) > _JAM_CHAT_LIMIT:
+                        del room["chat"][:-_JAM_CHAT_LIMIT]
+                    await _jam_broadcast(room, {"type": "chat_msg", "msg": entry})
+
+            elif mtype == "set_mode":
+                if cid == room["host_id"]:
+                    new_mode = str(msg.get("mode") or "").lower()
+                    if new_mode in _JAM_VALID_MODES:
+                        room["mode"] = new_mode
+                        labels = {"open": "Open Jam", "dj": "DJ Queue", "broadcast": "Broadcast"}
+                        await _jam_broadcast_participants(room, f"Room mode: {labels[new_mode]}")
 
             elif mtype == "set_host_only":
                 if cid == room["host_id"]:
-                    room["host_only"] = bool(msg.get("hostOnly", False))
-                    await _jam_broadcast(
-                        room,
-                        {
-                            "type": "participants",
-                            "hostId": room["host_id"],
-                            "hostOnly": room["host_only"],
-                            "participants": _room_participants(room),
-                            "notice": "Host-only playback " + ("ON" if room["host_only"] else "OFF"),
-                        },
-                    )
+                    room["mode"] = "dj" if msg.get("hostOnly") else "open"
+                    await _jam_broadcast_participants(room, f"Room mode: {'DJ Queue' if room['mode'] == 'dj' else 'Open Jam'}")
+
+            elif mtype == "set_locked":
+                if cid == room["host_id"]:
+                    room["locked"] = bool(msg.get("locked", False))
+                    await _jam_broadcast_participants(room, "Room " + ("locked" if room["locked"] else "unlocked"))
+
+            elif mtype == "transfer_host":
+                target = str(msg.get("targetId") or "")
+                if cid == room["host_id"] and target in room["clients"] and target != cid:
+                    room["host_id"] = target
+                    new_name = room["clients"][target]["name"]
+                    await _jam_broadcast_participants(room, f"{new_name} is now Host")
+
+            elif mtype == "kick":
+                target = str(msg.get("targetId") or "")
+                if cid == room["host_id"] and target in room["clients"] and target != cid:
+                    kicked = room["clients"].pop(target)
+                    try:
+                        await kicked["ws"].send_json({"type": "kicked", "message": "Removed by host"})
+                        await kicked["ws"].close(code=4008)
+                    except Exception:
+                        pass
+                    await _jam_broadcast_participants(room, f"{kicked['name']} was removed")
 
     except WebSocketDisconnect:
         pass
     except Exception:
         pass
     finally:
-        room["clients"].pop(cid, None)
+        # Remove only if this socket is still the active entry for cid (handles fast reconnects)
+        cur_entry = room["clients"].get(cid)
+        if cur_entry and cur_entry.get("ws") is websocket:
+            room["clients"].pop(cid, None)
+            if room.get("skip_votes"):
+                room["skip_votes"]["voters"].discard(cid)
+
         if not room["clients"]:
-            JAM_ROOMS.pop(code, None)
+            room["empty_since"] = time.time()
+            _jam_cancel_prepare(room)
+
+            async def _delayed_cleanup(rm_code: str, rm_ref: Dict[str, Any]):
+                try:
+                    await asyncio.sleep(_JAM_EMPTY_GRACE_SECS)
+                    if not rm_ref["clients"] and JAM_ROOMS.get(rm_code) is rm_ref:
+                        JAM_ROOMS.pop(rm_code, None)
+                except asyncio.CancelledError:
+                    pass
+
+            room["cleanup_task"] = asyncio.create_task(_delayed_cleanup(code, room))
         else:
+            notice = f"{display_name} left the Jam"
             if room["host_id"] == cid:
                 room["host_id"] = next(iter(room["clients"].keys()))
-            await _jam_broadcast(
-                room,
-                {
-                    "type": "participants",
-                    "hostId": room["host_id"],
-                    "hostOnly": room["host_only"],
-                    "participants": _room_participants(room),
-                    "notice": f"{display_name} left the Jam",
-                },
-            )
+                notice = f"{display_name} left · {room['clients'][room['host_id']]['name']} is now Host"
+            # Re-check barrier if remaining clients are all ready
+            prep = room.get("prepare")
+            if prep and all(uid in prep["readyIds"] for uid in room["clients"].keys()):
+                await _jam_emit_track_start(room, prep["id"])
+            await _jam_broadcast_participants(room, notice)
 
 
 # ----------------- Playlist Importer (Spotify & YouTube / YT Music) -----------------

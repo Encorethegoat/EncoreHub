@@ -316,7 +316,10 @@
         <div class="dock-eq paused" id="dock-eq" aria-hidden="true">
           <span></span><span></span><span></span><span></span>
         </div>
-        <span id="dock-time" class="dock-time">0:00 / 0:00</span>
+        <span id="dock-time-wrap" class="dock-time-wrap">
+          <span id="dock-time" class="dock-time">0:00 / 0:00</span>
+          <span id="dock-jam-dot" class="dock-jam-dot hidden" title="Jam Sync Status"></span>
+        </span>
         <div class="dock-capsule-actions">
           <button class="dock-mini-btn" id="btn-dl-track" title="Download Track Locally">
             <svg class="ico-dl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -375,6 +378,7 @@
   <div id="more-menu" class="more-menu hidden">
     <button id="menu-dl-now">Download Track Locally</button>
     <button id="menu-dl-folder">Change Download Folder…</button>
+    <button id="menu-jam-add">Add Track to Jam Queue</button>
     <button id="menu-radio">Start YT Music Radio from Track</button>
     <button id="menu-add-pl">Add to Playlist…</button>
     <button id="menu-open-widget">Pop-out Desktop Widget</button>
@@ -390,6 +394,19 @@
   <!-- Hidden HTML5 Audio Element (Direct Ad-Free Stream) -->
   <audio id="audio-el-a" preload="auto"></audio>
   <audio id="audio-el-b" preload="auto"></audio>
+
+  <!-- First-Launch Username Pop-Up Modal -->
+  <div id="username-modal" class="username-modal hidden" role="dialog" aria-modal="true" aria-labelledby="um-title">
+    <div class="username-card">
+      <div class="um-kicker">BITUPLAYER · JAM IDENTITY</div>
+      <h2 id="um-title">Pick your username</h2>
+      <p class="um-sub">Used for Jam rooms, queue tags, mini-chat, and reactions. You can change it anytime.</p>
+      <input id="um-input" class="um-input" type="text" maxlength="24" placeholder="e.g. Encore" autocomplete="off" />
+      <div class="um-actions">
+        <button id="um-submit" class="dl-btn primary" style="flex:1;height:36px">Continue</button>
+      </div>
+    </div>
+  </div>
 
   <script src="/app.js"></script>
 </body>

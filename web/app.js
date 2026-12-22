@@ -650,6 +650,11 @@
     activeCacheFallbackUsed = true;
     cacheOnlyIds.add(track.videoId);
     console.warn(`[stream] Escalating ${track.videoId} to yt-dlp cache mode (${reason})`);
+    if (jam.connected) {
+      jam.syncStatus = "degraded";
+      updateJamPill();
+      jamSend({ type: "client_telemetry", rttMs: jam.rttMs, status: "degraded" });
+    }
     isBuffering = true;
     updatePlayStateUI();
     clearStallWatchdog();
@@ -694,7 +699,7 @@
   }
 
   // ---------------- Playback Engine (Dual <audio> Gapless + Disk-Cache + Auto yt-dlp Fallback) ----------------
-  async function playIndex(idx, autoplay = true) {
+  async function playIndex(idx, autoplay = true, skipJamEmit = false) {
     if (idx < 0 || idx >= state.queue.length) return;
     const reqId = ++playRequestId;
     clearStallWatchdog();
@@ -771,7 +776,7 @@
 
     updatePlayStateUI();
     pushStateToBackend();
-    broadcastJamState();
+    if (!skipJamEmit) emitJamPlayback('track');
 
     // Warm full file on disk for next track so Next/Skip is ~1-5ms
     if (state.index + 1 < state.queue.length) prefetchTrack(state.queue[state.index + 1], true);
@@ -865,7 +870,7 @@
     if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
     audio.currentTime = pct * audio.duration;
     pushStateToBackend();
-    broadcastJamState();
+    emitJamPlayback('seek', audio.currentTime);
   }
 
   function setVolume(val) {
@@ -1081,19 +1086,44 @@
   }
 
   
-  // ---------------- Internet-Ready Jamming Client (WebSocket + Drift Sync) ----------------
+  // ---------------- Internet-Ready Jamming v2 (NTP Clock Sync + Delta + Barrier + Fair Mix + QR + Chat) ----------------
   const jam = {
     ws: null,
     connected: false,
+    reconnecting: false,
+    manualLeave: false,
+    reconnectAttempts: 0,
+    reconnectTimer: null,
     code: "",
-    clientId: "pc_" + Math.random().toString(36).slice(2, 10),
+    clientId: localStorage.getItem("bitu_jam_cid") || (() => {
+      const id = "pc_" + Math.random().toString(36).slice(2, 10);
+      localStorage.setItem("bitu_jam_cid", id);
+      return id;
+    })(),
+    color: "#f59e0b",
     name: localStorage.getItem("bitu_jam_name") || "Encore",
     serverUrl: localStorage.getItem("bitu_jam_server") || "https://bituplayer-ytmusic.onrender.com",
+    mode: "open", // open | dj | broadcast
+    locked: false,
     isHost: false,
-    hostOnly: false,
     participants: [],
-    suppressSync: false,
+    skipVotes: { videoId: "", count: 0, needed: 1, voters: [] },
+    chat: [],
+    drawerTab: "room", // room | queue | vibe
+    showQr: false,
+    lastSeq: 0,
+    rttMs: 0,
+    clockOffsetSec: 0, // serverTime ~= Date.now()/1000 + clockOffsetSec
+    syncStatus: "idle", // idle | synced | catchup | buffering | paused
+    anchorServerTime: 0,
+    anchorPos: 0,
+    anchorPlaying: false,
+    startAtTimer: null,
+    lastHardSeekAt: 0,
     pingTimer: null,
+    driftTimer: null,
+    statusMsg: "",
+    quickResults: [],
   };
 
   function jamHttpBase() {
@@ -1104,6 +1134,18 @@
 
   function jamWsBase() {
     return jamHttpBase().replace(/^http:/i, "ws:").replace(/^https:/i, "wss:");
+  }
+
+  function jamServerNow() {
+    return Date.now() / 1000 + jam.clockOffsetSec;
+  }
+
+  function jamSend(payload) {
+    if (jam.ws && jam.ws.readyState === 1) {
+      jam.ws.send(JSON.stringify(payload));
+      return true;
+    }
+    return false;
   }
 
   function spawnFloatingReaction(emoji, sender) {
@@ -1119,85 +1161,189 @@
 
   function updateJamPill() {
     const btn = $("btn-jam");
-    if (!btn) return;
-    btn.classList.toggle("jam-live", jam.connected);
-    $("jam-pill-label").textContent = jam.connected
-      ? `Jam · ${jam.code} (${jam.participants.length})`
-      : "Jam";
+    if (btn) {
+      btn.classList.toggle("jam-live", jam.connected);
+      $("jam-pill-label").textContent = jam.connected
+        ? `Jam · ${jam.code} · ${jam.participants.length}`
+        : (jam.reconnecting ? "Jam · ..." : "Jam");
+    }
+    const dot = $("dock-jam-dot");
+    if (dot) {
+      dot.classList.toggle("hidden", !jam.connected);
+      dot.classList.remove("catchup", "buffering", "degraded");
+      if (jam.syncStatus === "catchup") dot.classList.add("catchup");
+      else if (jam.syncStatus === "buffering") dot.classList.add("buffering");
+      else if (jam.syncStatus === "degraded") dot.classList.add("degraded");
+      dot.title = jam.connected
+        ? `Jam ${jam.code} · ${jam.rttMs}ms RTT (${jam.syncStatus})`
+        : "Not in a Jam";
+    }
   }
 
-  function broadcastJamState() {
-    if (!jam.connected || !jam.ws || jam.ws.readyState !== 1 || jam.suppressSync) return;
-    if (jam.hostOnly && !jam.isHost) return;
-    jam.ws.send(JSON.stringify({
-      type: "sync_state",
-      state: {
+  function sendJamPing() {
+    jamSend({ type: "ping", t0: Date.now() / 1000 });
+  }
+
+  function runDriftCorrection() {
+    if (!jam.connected || !jam.anchorPlaying || !currentTrack()) return;
+    if (jam.syncStatus === "buffering") return;
+    const targetPos = Math.max(0, jam.anchorPos + (jamServerNow() - jam.anchorServerTime));
+    const curPos = audio.currentTime || 0;
+    const drift = targetPos - curPos; // positive = behind, negative = ahead
+    const absDrift = Math.abs(drift);
+
+    if (absDrift < 0.15) {
+      if (audio.playbackRate !== 1.0) audio.playbackRate = 1.0;
+      if (jam.syncStatus !== "synced") { jam.syncStatus = "synced"; updateJamPill(); }
+    } else if (absDrift <= 1.2) {
+      // Pitch-safe gentle catch-up instead of choppy seeking
+      const rate = drift > 0 ? 1.03 : 0.97;
+      if (audio.playbackRate !== rate) audio.playbackRate = rate;
+      if (jam.syncStatus !== "catchup") { jam.syncStatus = "catchup"; updateJamPill(); }
+    } else if (Date.now() - jam.lastHardSeekAt > 1000 && Number.isFinite(audio.duration) && targetPos < audio.duration - 0.5) {
+      jam.lastHardSeekAt = Date.now();
+      audio.playbackRate = 1.0;
+      try { audio.currentTime = targetPos; } catch (_) {}
+      jam.syncStatus = "synced";
+      updateJamPill();
+    }
+  }
+
+  // Fair Mix: Round-robin interleave across listeners first, then artist-space each batch!
+  function fairMixQueue(tracks, anchorTrack) {
+    if (!Array.isArray(tracks) || tracks.length <= 1) return (tracks || []).slice();
+    const byPerson = new Map();
+    for (const t of tracks) {
+      const key = t.addedById || t.addedBy || "__host__";
+      if (!byPerson.has(key)) byPerson.set(key, []);
+      byPerson.get(key).push(t);
+    }
+    const keys = fyShuffle(Array.from(byPerson.keys()));
+    const buckets = keys.map((k) => artistSpreadShuffle(byPerson.get(k), null, state.playedIds));
+    const interleaved = [];
+    let added = true;
+    while (added) {
+      added = false;
+      for (const b of buckets) {
+        if (b.length) {
+          interleaved.push(b.shift());
+          added = true;
+        }
+      }
+    }
+    return artistSpreadShuffle(interleaved, anchorTrack, state.playedIds);
+  }
+
+  function addTrackToJam(track) {
+    if (!track || !track.videoId) return;
+    if (!jam.connected) return toast("Join or create a Jam room first");
+    if (jam.mode === "broadcast" && !jam.isHost) return toast("Broadcast mode: queue is locked");
+    jamSend({ type: "queue_add", track });
+    toast(`Added "${track.title}" to Jam`);
+  }
+
+  function emitJamPlayback(kind, posOverride = null) {
+    if (!jam.connected) return;
+    if (jam.mode === "broadcast" && !jam.isHost) return;
+    const pos = posOverride !== null ? posOverride : (audio.currentTime || 0);
+    if (kind === "play") {
+      jam.anchorPos = pos;
+      jam.anchorServerTime = jamServerNow();
+      jam.anchorPlaying = true;
+      jamSend({ type: "play", position: pos, originEvent: "p_" + Date.now() });
+    } else if (kind === "pause") {
+      jam.anchorPos = pos;
+      jam.anchorServerTime = jamServerNow();
+      jam.anchorPlaying = false;
+      audio.playbackRate = 1.0;
+      jamSend({ type: "pause", position: pos, originEvent: "pa_" + Date.now() });
+    } else if (kind === "seek") {
+      jam.anchorPos = pos;
+      jam.anchorServerTime = jamServerNow();
+      jamSend({ type: "seek", position: pos, originEvent: "s_" + Date.now() });
+    } else if (kind === "track") {
+      jam.anchorPos = pos;
+      jam.anchorServerTime = jamServerNow();
+      jam.anchorPlaying = state.isPlaying;
+      jamSend({
+        type: "track_change",
         track: currentTrack(),
-        queue: state.queue.slice(0, 40),
         queueIndex: state.index,
+        position: pos,
         isPlaying: state.isPlaying,
-        currentTime: audio.currentTime || 0,
-      },
-    }));
+        originEvent: "t_" + Date.now(),
+      });
+    }
+  }
+
+  // Kept for backward compatibility with existing calls in app.js
+  function broadcastJamState() {
+    if (!jam.connected) return;
+    emitJamPlayback(state.isPlaying ? "play" : "pause");
   }
 
   async function applyRemoteJamState(st) {
     if (!st) return;
-    jam.suppressSync = true;
-    try {
-      if (Array.isArray(st.queue) && st.queue.length) {
-        state.queue = st.queue;
-      }
-      const targetIdx = typeof st.queueIndex === "number" ? st.queueIndex : -1;
-      const remoteTrack = st.track || (targetIdx >= 0 ? state.queue[targetIdx] : null);
-      const cur = currentTrack();
-
-      if (remoteTrack && (!cur || cur.videoId !== remoteTrack.videoId)) {
-        if (targetIdx >= 0 && targetIdx < state.queue.length) {
-          await playIndex(targetIdx, !!st.isPlaying);
-        } else {
-          state.queue.unshift(remoteTrack);
-          await playIndex(0, !!st.isPlaying);
-        }
-      }
-
-      if (typeof st.currentTime === "number" && Number.isFinite(st.currentTime)) {
-        const drift = Math.abs((audio.currentTime || 0) - st.currentTime);
-        if (drift > 0.65) {
-          audio.currentTime = Math.max(0, st.currentTime);
-        }
-      }
-
-      if (st.isPlaying && audio.paused) {
-        wantPlaying = true;
-        await audio.play().catch(() => {});
-        state.isPlaying = true;
-      } else if (!st.isPlaying && !audio.paused) {
-        wantPlaying = false;
-        audio.pause();
-        state.isPlaying = false;
-      }
-      updatePlayStateUI();
-      renderPosterView();
-      renderCoverFlow();
-      renderDeckUpNext();
-    } finally {
-      setTimeout(() => { jam.suppressSync = false; }, 350);
+    if (Array.isArray(st.queue) && st.queue.length) {
+      state.queue = st.queue.slice();
+      state.originalQueue = st.queue.slice();
     }
+    const targetIdx = typeof st.queueIndex === "number" ? st.queueIndex : -1;
+    const remoteTrack = st.track || (targetIdx >= 0 ? state.queue[targetIdx] : null);
+    const cur = currentTrack();
+
+    jam.anchorPos = Number(st.currentTime || 0);
+    jam.anchorServerTime = Number(st.anchorServerTime || st.updatedAt || jamServerNow());
+    jam.anchorPlaying = !!st.isPlaying;
+
+    if (remoteTrack && (!cur || cur.videoId !== remoteTrack.videoId)) {
+      if (targetIdx >= 0 && targetIdx < state.queue.length) {
+        await playIndex(targetIdx, !!st.isPlaying, true);
+      } else {
+        state.queue.unshift(remoteTrack);
+        state.originalQueue = state.queue.slice();
+        await playIndex(0, !!st.isPlaying, true);
+      }
+    }
+    if (st.isPlaying) {
+      const projected = Math.max(0, jam.anchorPos + (jamServerNow() - jam.anchorServerTime));
+      try { audio.currentTime = projected; } catch (_) {}
+      wantPlaying = true;
+      await audio.play().catch(() => {});
+      state.isPlaying = true;
+      jam.syncStatus = "synced";
+    } else {
+      wantPlaying = false;
+      audio.playbackRate = 1.0;
+      audio.pause();
+      state.isPlaying = false;
+      jam.syncStatus = "paused";
+    }
+    updatePlayStateUI();
+    updateJamPill();
+    renderPosterView();
+    renderCoverFlow();
+    renderDeckUpNext();
   }
 
-  async function startJamRoom(name, serverUrl, hostOnly) {
+  async function wakeAndCreateJamRoom(name, serverUrl, mode) {
     jam.name = (name || "Host").trim();
     jam.serverUrl = (serverUrl || "https://bituplayer-ytmusic.onrender.com").trim();
+    jam.mode = mode || "open";
     localStorage.setItem("bitu_jam_name", jam.name);
     localStorage.setItem("bitu_jam_server", jam.serverUrl);
+
+    jam.statusMsg = "Waking relay server…";
+    if (state.drawerMode === "jam") renderJamDrawer();
+
     try {
+      await fetch(`${jamHttpBase()}/api/health`, { method: "GET" }).catch(() => {});
       const r = await fetch(`${jamHttpBase()}/api/jam/create`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           hostName: jam.name,
-          hostOnly: !!hostOnly,
+          mode: jam.mode,
           state: {
             track: currentTrack(),
             queue: state.queue.slice(0, 40),
@@ -1209,74 +1355,302 @@
       });
       const d = await r.json();
       if (!d.ok || !d.code) throw new Error("Failed to create room");
-      connectJamSocket(d.code);
+      jam.statusMsg = "";
+      connectJamSocket(d.code, false);
     } catch (e) {
+      jam.statusMsg = "Could not reach Jam server (retry in a moment)";
       toast("Could not reach Jam server");
+      if (state.drawerMode === "jam") renderJamDrawer();
     }
   }
 
-  function connectJamSocket(code) {
-    leaveJam(true);
-    const cleanCode = code.trim().toUpperCase();
+  function scheduleJamReconnect(code) {
+    if (jam.manualLeave || !code) return;
+    if (jam.reconnectTimer) clearTimeout(jam.reconnectTimer);
+    const delay = Math.min(8000, 1000 * Math.pow(2, jam.reconnectAttempts));
+    jam.reconnectAttempts++;
+    jam.reconnecting = true;
+    jam.statusMsg = `Reconnecting in ${Math.round(delay / 1000)}s…`;
+    updateJamPill();
+    if (state.drawerMode === "jam") renderJamDrawer();
+    jam.reconnectTimer = setTimeout(() => {
+      connectJamSocket(code, true);
+    }, delay);
+  }
+
+  function connectJamSocket(code, isReconnect = false) {
+    if (jam.ws) {
+      try { jam.ws.onclose = null; jam.ws.close(); } catch (_) {}
+      jam.ws = null;
+    }
+    if (jam.reconnectTimer) { clearTimeout(jam.reconnectTimer); jam.reconnectTimer = null; }
+    const cleanCode = (code || "").trim().toUpperCase();
     if (!cleanCode) return toast("Enter a 6-character Jam code");
-    const wsUrl = `${jamWsBase()}/ws/jam/${encodeURIComponent(cleanCode)}?name=${encodeURIComponent(jam.name)}&client_id=${encodeURIComponent(jam.clientId)}`;
+
+    jam.manualLeave = false;
+    jam.code = cleanCode;
+    const createFlag = (isReconnect && jam.isHost) ? 1 : 0;
+    const wsUrl = `${jamWsBase()}/ws/jam/${encodeURIComponent(cleanCode)}?name=${encodeURIComponent(jam.name)}&client_id=${encodeURIComponent(jam.clientId)}&create=${createFlag}&mode=${encodeURIComponent(jam.mode)}`;
     const ws = new WebSocket(wsUrl);
     jam.ws = ws;
 
     ws.onopen = () => {
       jam.connected = true;
-      jam.code = cleanCode;
+      jam.reconnecting = false;
+      jam.reconnectAttempts = 0;
+      jam.statusMsg = "";
+      jam.lastSeq = 0;
+      sendJamPing();
       updateJamPill();
-      jam.pingTimer = setInterval(() => {
-        if (ws.readyState === 1) ws.send(JSON.stringify({ type: "ping" }));
-      }, 15000);
+      clearInterval(jam.pingTimer);
+      clearInterval(jam.driftTimer);
+      jam.pingTimer = setInterval(sendJamPing, 10000);
+      clearInterval(jam.hbTimer);
+      jam.hbTimer = setInterval(() => {
+        if (jam.connected && state.isPlaying && currentTrack() && (jam.isHost || jam.mode === "open")) {
+          jamSend({
+            type: "heartbeat_snapshot",
+            state: {
+              track: currentTrack(),
+              queueIndex: state.index,
+              isPlaying: state.isPlaying,
+              currentTime: audio.currentTime || 0,
+            },
+          });
+        }
+      }, 18000);
+      jam.driftTimer = setInterval(runDriftCorrection, 500);
     };
 
-    ws.onmessage = (ev) => {
+    ws.onmessage = async (ev) => {
       let msg;
       try { msg = JSON.parse(ev.data); } catch (_) { return; }
-      if (msg.type === "error") {
+
+      if (msg.seq && typeof msg.seq === "number") {
+        if (msg.seq <= jam.lastSeq) return;
+        jam.lastSeq = msg.seq;
+      }
+
+      if (msg.type === "pong") {
+        const t2 = Date.now() / 1000;
+        const t0 = Number(msg.t0 || t2);
+        const rtt = Math.max(0, t2 - t0);
+        jam.rttMs = Math.round(rtt * 1000);
+        jam.clockOffsetSec = Number(msg.serverTime || t2) - (t0 + rtt / 2);
+        updateJamPill();
+        jamSend({ type: "client_telemetry", rttMs: jam.rttMs, status: jam.syncStatus });
+      } else if (msg.type === "error") {
         toast(msg.message || "Jam error");
+        jam.manualLeave = true;
+        leaveJam(true);
+      } else if (msg.type === "kicked") {
+        toast(msg.message || "Removed by host");
+        jam.manualLeave = true;
         leaveJam(true);
       } else if (msg.type === "welcome") {
         jam.isHost = !!msg.isHost;
-        jam.hostOnly = !!msg.hostOnly;
+        jam.color = msg.color || jam.color;
+        jam.mode = msg.mode || "dj";
+        jam.locked = !!msg.locked;
         jam.participants = msg.participants || [];
+        jam.skipVotes = msg.skipVotes || jam.skipVotes;
+        jam.chat = Array.isArray(msg.chat) ? msg.chat : [];
+        if (isReconnect && jam.isHost && currentTrack() && !msg.state?.track) {
+          jamSend({
+            type: "restore",
+            mode: jam.mode,
+            state: {
+              track: currentTrack(),
+              queue: state.queue.slice(0, 40),
+              queueIndex: state.index,
+              isPlaying: state.isPlaying,
+              currentTime: audio.currentTime || 0,
+            },
+          });
+        } else if (msg.state && msg.state.track) {
+          await applyRemoteJamState(msg.state);
+        }
         updateJamPill();
-        toast(`Joined Jam ${msg.code}`);
-        if (msg.state && msg.state.track) applyRemoteJamState(msg.state);
+        if (!isReconnect) toast(`Joined Jam ${msg.code}`);
         if (state.drawerMode === "jam") renderJamDrawer();
       } else if (msg.type === "participants") {
         jam.isHost = msg.hostId === jam.clientId;
-        jam.hostOnly = !!msg.hostOnly;
+        jam.mode = msg.mode || jam.mode;
+        jam.locked = !!msg.locked;
         jam.participants = msg.participants || [];
+        if (msg.skipVotes) jam.skipVotes = msg.skipVotes;
         updateJamPill();
         if (msg.notice) toast(msg.notice);
         if (state.drawerMode === "jam") renderJamDrawer();
-      } else if (msg.type === "state_sync") {
-        applyRemoteJamState(msg.state);
-      } else if (msg.type === "queue_updated") {
-        if (Array.isArray(msg.queue)) {
-          state.queue = msg.queue;
-          state.originalQueue = msg.queue.slice();
+      } else if (msg.type === "telemetry") {
+        jam.participants = msg.participants || jam.participants;
+        if (state.drawerMode === "jam" && jam.drawerTab === "room") renderJamDrawer();
+      } else if (msg.type === "track_prepare") {
+        // Buffering barrier: load audio immediately, reply client_ready once readyState >= 2
+        jam.syncStatus = "buffering";
+        updateJamPill();
+        if (msg.skipVotes) jam.skipVotes = msg.skipVotes;
+        if (msg.participants) jam.participants = msg.participants;
+        const tr = msg.track;
+        const qIdx = typeof msg.queueIndex === "number" ? msg.queueIndex : 0;
+        if (tr) {
+          const ex = state.queue.findIndex((x) => x.videoId === tr.videoId);
+          if (ex >= 0) state.index = ex;
+          else {
+            state.queue.splice(Math.min(qIdx, state.queue.length), 0, tr);
+            state.index = Math.min(qIdx, state.queue.length - 1);
+          }
+          state.originalQueue = state.queue.slice();
+          await playIndex(state.index, false, true);
+          audio.currentTime = Number(msg.position || 0);
+          const pid = msg.prepareId;
+          const sendReady = () => jamSend({ type: "client_ready", prepareId: pid });
+          if (audio.readyState >= 2) sendReady();
+          else {
+            const onR = () => { audio.removeEventListener("canplay", onR); sendReady(); };
+            audio.addEventListener("canplay", onR);
+            setTimeout(() => { audio.removeEventListener("canplay", onR); sendReady(); }, 2600);
+          }
+        }
+        if (state.drawerMode === "jam") renderJamDrawer();
+      } else if (msg.type === "track_start") {
+        if (jam.startAtTimer) clearTimeout(jam.startAtTimer);
+        jam.anchorPos = Number(msg.position || 0);
+        jam.anchorServerTime = Number(msg.startAt || jamServerNow());
+        jam.anchorPlaying = !!msg.isPlaying;
+        if (msg.participants) jam.participants = msg.participants;
+        const waitMs = Math.max(0, (jam.anchorServerTime - jamServerNow()) * 1000);
+        jam.startAtTimer = setTimeout(() => {
+          audio.playbackRate = 1.0;
+          try { audio.currentTime = jam.anchorPos; } catch (_) {}
+          wantPlaying = true;
+          audio.play().catch(() => {});
+          state.isPlaying = true;
+          jam.syncStatus = "synced";
+          updatePlayStateUI();
+          updateJamPill();
+        }, waitMs);
+      } else if (msg.type === "track_change") {
+        jam.anchorPlaying = false;
+        jam.anchorPos = Number(msg.position || 0);
+        if (msg.track) {
+          const ex = state.queue.findIndex((x) => x.videoId === msg.track.videoId);
+          await playIndex(ex >= 0 ? ex : 0, false, true);
+        }
+        jam.syncStatus = "paused";
+        updateJamPill();
+      } else if (msg.type === "play") {
+        jam.anchorPos = Number(msg.position || 0);
+        jam.anchorServerTime = Number(msg.startAt || msg.serverTime || jamServerNow());
+        jam.anchorPlaying = true;
+        const waitMs = Math.max(0, (jam.anchorServerTime - jamServerNow()) * 1000);
+        setTimeout(() => {
+          audio.playbackRate = 1.0;
+          try { audio.currentTime = jam.anchorPos; } catch (_) {}
+          wantPlaying = true;
+          audio.play().catch(() => {});
+          state.isPlaying = true;
+          jam.syncStatus = "synced";
+          updatePlayStateUI();
+          updateJamPill();
+        }, waitMs);
+      } else if (msg.type === "pause") {
+        jam.anchorPos = Number(msg.position || 0);
+        jam.anchorServerTime = Number(msg.serverTime || jamServerNow());
+        jam.anchorPlaying = false;
+        wantPlaying = false;
+        audio.playbackRate = 1.0;
+        audio.pause();
+        try { audio.currentTime = jam.anchorPos; } catch (_) {}
+        state.isPlaying = false;
+        jam.syncStatus = "paused";
+        updatePlayStateUI();
+        updateJamPill();
+      } else if (msg.type === "seek") {
+        jam.anchorPos = Number(msg.position || 0);
+        jam.anchorServerTime = Number(msg.serverTime || jamServerNow());
+        try { audio.currentTime = jam.anchorPos; } catch (_) {}
+        jam.syncStatus = "synced";
+        updateJamPill();
+      } else if (msg.type === "queue_add") {
+        if (msg.track) {
+          state.queue.push(msg.track);
+          state.originalQueue = state.queue.slice();
+          renderPosterView();
           renderCoverFlow();
           renderDeckUpNext();
           if (state.drawerMode === "queue") renderQueueDrawer();
+          if (state.drawerMode === "jam") renderJamDrawer();
+          toast(`${msg.by} added "${msg.track.title}"`);
         }
-        if (msg.track) toast(`${msg.by} added "${msg.track.title}"`);
+      } else if (msg.type === "queue_remove") {
+        if (typeof msg.index === "number" && msg.index >= 0 && msg.index < state.queue.length) {
+          state.queue.splice(msg.index, 1);
+          if (typeof msg.queueIndex === "number") state.index = msg.queueIndex;
+          state.originalQueue = state.queue.slice();
+          renderPosterView();
+          renderCoverFlow();
+          renderDeckUpNext();
+          if (state.drawerMode === "jam") renderJamDrawer();
+        }
+      } else if (msg.type === "queue_move") {
+        if (msg.fromIndex >= 0 && msg.toIndex >= 0 && msg.fromIndex < state.queue.length && msg.toIndex < state.queue.length) {
+          const [it] = state.queue.splice(msg.fromIndex, 1);
+          state.queue.splice(msg.toIndex, 0, it);
+          state.originalQueue = state.queue.slice();
+          renderPosterView();
+          renderCoverFlow();
+          renderDeckUpNext();
+          if (state.drawerMode === "jam") renderJamDrawer();
+        }
+      } else if (msg.type === "queue_replace" || msg.type === "queue_updated") {
+        if (Array.isArray(msg.queue)) {
+          state.queue = msg.queue.slice();
+          state.originalQueue = msg.queue.slice();
+          if (typeof msg.queueIndex === "number") state.index = msg.queueIndex;
+          renderPosterView();
+          renderCoverFlow();
+          renderDeckUpNext();
+          if (state.drawerMode === "queue") renderQueueDrawer();
+          if (state.drawerMode === "jam") renderJamDrawer();
+        }
+        if (msg.label) toast(msg.label);
+      } else if (msg.type === "skip_votes") {
+        jam.skipVotes = msg.skipVotes || jam.skipVotes;
+        if (state.drawerMode === "jam") renderJamDrawer();
+      } else if (msg.type === "heartbeat" && msg.state) {
+        const stH = msg.state;
+        if (stH.track && currentTrack() && stH.track.videoId === currentTrack().videoId && stH.isPlaying) {
+          jam.anchorPos = Number(stH.currentTime || 0);
+          jam.anchorServerTime = Number(msg.serverTime || jamServerNow());
+          jam.anchorPlaying = true;
+          runDriftCorrection();
+        }
+      } else if (msg.type === "state_sync") {
+        await applyRemoteJamState(msg.state);
       } else if (msg.type === "reaction") {
         spawnFloatingReaction(msg.emoji, msg.sender);
+      } else if (msg.type === "chat_msg" && msg.msg) {
+        jam.chat.push(msg.msg);
+        if (jam.chat.length > 30) jam.chat.shift();
+        if (state.drawerMode === "jam" && jam.drawerTab === "vibe") renderJamDrawer();
       } else if (msg.type === "notice" && msg.message) {
         toast(msg.message);
       }
     };
 
     ws.onclose = () => {
-      if (jam.connected) {
-        jam.connected = false;
+      clearInterval(jam.pingTimer);
+      clearInterval(jam.driftTimer);
+      jam.connected = false;
+      audio.playbackRate = 1.0;
+      if (!jam.manualLeave && jam.code) {
+        scheduleJamReconnect(jam.code);
+      } else {
+        jam.reconnecting = false;
         jam.code = "";
         jam.participants = [];
-        clearInterval(jam.pingTimer);
+        jam.syncStatus = "idle";
         updateJamPill();
         if (state.drawerMode === "jam") renderJamDrawer();
       }
@@ -1284,7 +1658,12 @@
   }
 
   function leaveJam(silent = false) {
+    jam.manualLeave = true;
+    jam.reconnecting = false;
+    if (jam.reconnectTimer) { clearTimeout(jam.reconnectTimer); jam.reconnectTimer = null; }
+    if (jam.startAtTimer) { clearTimeout(jam.startAtTimer); jam.startAtTimer = null; }
     clearInterval(jam.pingTimer);
+    clearInterval(jam.driftTimer);
     if (jam.ws) {
       try { jam.ws.close(); } catch (_) {}
       jam.ws = null;
@@ -1292,6 +1671,8 @@
     jam.connected = false;
     jam.code = "";
     jam.participants = [];
+    jam.syncStatus = "idle";
+    audio.playbackRate = 1.0;
     updateJamPill();
     if (!silent) toast("Left Jam session");
     if (state.drawerMode === "jam") renderJamDrawer();
@@ -1301,18 +1682,23 @@
     const body = $("drawer-body");
     if (!jam.connected) {
       body.innerHTML = `
+        ${jam.statusMsg ? `<div class="jam-status-banner">${escapeHtml(jam.statusMsg)}</div>` : ""}
         <div class="dl-card">
           <div class="dl-label">Your Display Name</div>
           <div class="dl-path-row">
             <input id="jam-name-in" class="dl-path-input" value="${escapeHtml(jam.name)}" placeholder="Your name" />
           </div>
-          <div class="dl-label">Jam Relay Server (Render URL or Local)</div>
+          <div class="dl-label">Jam Relay Server</div>
           <div class="dl-path-row">
-            <input id="jam-server-in" class="dl-path-input" value="${escapeHtml(jam.serverUrl)}" placeholder="https://your-app.onrender.com" />
+            <input id="jam-server-in" class="dl-path-input" value="${escapeHtml(jam.serverUrl)}" placeholder="https://bituplayer-ytmusic.onrender.com" />
           </div>
-          <div class="dl-btn-row" style="margin-top:8px">
-            <button id="btn-jam-create" class="dl-btn primary" style="flex:1">Create Jam Room</button>
+          <div class="dl-label">Default Room Mode</div>
+          <div class="jam-mode-bar" id="jam-create-modes">
+            <button class="jam-mode-btn ${jam.mode === "open" ? "active" : ""}" data-cmode="open">Open</button>
+            <button class="jam-mode-btn ${jam.mode === "dj" ? "active" : ""}" data-cmode="dj">DJ Queue</button>
+            <button class="jam-mode-btn ${jam.mode === "broadcast" ? "active" : ""}" data-cmode="broadcast">Broadcast</button>
           </div>
+          <button id="btn-jam-create" class="dl-btn primary" style="width:100%">Create Jam Room</button>
         </div>
 
         <div class="dl-card">
@@ -1321,77 +1707,258 @@
             <input id="jam-code-in" class="dl-path-input" placeholder="6-CHAR CODE" style="text-transform:uppercase;letter-spacing:2px;font-weight:700" maxlength="8" />
             <button id="btn-jam-join" class="dl-btn primary">Join</button>
           </div>
-          <p class="muted-note" style="font-size:11.5px;margin-top:6px">
-            Deploy this project to Render (via included <b>render.yaml</b>) and paste your Render URL above to Jam over the internet with PC & Android friends.
-          </p>
         </div>
       `;
+      body.querySelectorAll("[data-cmode]").forEach((b) => {
+        b.addEventListener("click", () => {
+          jam.mode = b.dataset.cmode;
+          renderJamDrawer();
+        });
+      });
       $("btn-jam-create").addEventListener("click", () => {
-        startJamRoom($("jam-name-in").value, $("jam-server-in").value, false);
+        wakeAndCreateJamRoom($("jam-name-in").value, $("jam-server-in").value, jam.mode);
       });
       $("btn-jam-join").addEventListener("click", () => {
         jam.name = ($("jam-name-in").value || "Listener").trim();
         jam.serverUrl = ($("jam-server-in").value || "https://bituplayer-ytmusic.onrender.com").trim();
         localStorage.setItem("bitu_jam_name", jam.name);
         localStorage.setItem("bitu_jam_server", jam.serverUrl);
-        connectJamSocket($("jam-code-in").value);
+        connectJamSocket($("jam-code-in").value, false);
       });
       return;
     }
 
-    body.innerHTML = `
-      <div class="dl-card">
-        <div class="dl-label">Live Jam Room</div>
-        <div class="jam-code-box">
-          <span class="jam-code-val">${escapeHtml(jam.code)}</span>
-          <button id="btn-jam-copy" class="dl-btn primary">Copy Code</button>
-        </div>
-        <div class="dl-btn-row">
-          ${jam.isHost ? `<button id="btn-jam-hostonly" class="dl-btn ${jam.hostOnly ? "active" : ""}">Host-Only Controls: ${jam.hostOnly ? "ON" : "OFF"}</button>` : ""}
-          <button id="btn-jam-leave" class="dl-btn" style="color:#f87171">Leave Jam</button>
-        </div>
-        <div class="jam-react-bar">
-          <button class="jam-react-btn" data-emoji="🔥">🔥</button>
-          <button class="jam-react-btn" data-emoji="❤️">❤️</button>
-          <button class="jam-react-btn" data-emoji="⚡">⚡</button>
-          <button class="jam-react-btn" data-emoji="🎧">🎧</button>
-        </div>
-      </div>
+    const shareUrl = `${jamHttpBase()}/mobile?jam=${encodeURIComponent(jam.code)}`;
+    const qrSrc = `/api/jam/qr?data=${encodeURIComponent(shareUrl)}`;
 
-      <div class="dl-label" style="margin:8px 4px">Listening Now (${jam.participants.length})</div>
-      <div id="jam-members-list"></div>
+    const tabsHtml = `
+      <div class="jam-tabs">
+        <button class="jam-tab ${jam.drawerTab === "room" ? "active" : ""}" data-jtab="room">Room</button>
+        <button class="jam-tab ${jam.drawerTab === "queue" ? "active" : ""}" data-jtab="queue">Queue</button>
+        <button class="jam-tab ${jam.drawerTab === "vibe" ? "active" : ""}" data-jtab="vibe">Vibe</button>
+      </div>
     `;
 
-    $("btn-jam-copy").addEventListener("click", () => {
-      navigator.clipboard?.writeText(jam.code).catch(() => {});
-      toast(`Copied Jam code: ${jam.code}`);
-    });
-    $("btn-jam-leave").addEventListener("click", () => leaveJam(false));
-    const hoBtn = document.getElementById("btn-jam-hostonly");
-    if (hoBtn) {
-      hoBtn.addEventListener("click", () => {
-        if (jam.ws && jam.ws.readyState === 1) {
-          jam.ws.send(JSON.stringify({ type: "set_host_only", hostOnly: !jam.hostOnly }));
-        }
-      });
+    let innerHtml = "";
+    if (jam.drawerTab === "room") {
+      innerHtml = `
+        <div class="dl-card">
+          <div class="dl-label">Live Room · ${jam.rttMs}ms RTT</div>
+          <div class="jam-code-box">
+            <span class="jam-code-val">${escapeHtml(jam.code)}</span>
+            <div style="display:flex;gap:5px">
+              <button id="btn-jam-copy" class="dl-btn primary">Copy</button>
+              <button id="btn-jam-qr" class="dl-btn">${jam.showQr ? "Hide QR" : "QR"}</button>
+            </div>
+          </div>
+          ${jam.showQr ? `<div class="jam-qr-box"><img src="${qrSrc}" alt="Jam QR Code" /><div class="jam-qr-cap">${escapeHtml(shareUrl)}</div></div>` : ""}
+          ${jam.isHost ? `
+            <div class="dl-label" style="margin-top:6px">Room Mode</div>
+            <div class="jam-mode-bar">
+              <button class="jam-mode-btn ${jam.mode === "open" ? "active" : ""}" data-mode="open">Open</button>
+              <button class="jam-mode-btn ${jam.mode === "dj" ? "active" : ""}" data-mode="dj">DJ Queue</button>
+              <button class="jam-mode-btn ${jam.mode === "broadcast" ? "active" : ""}" data-mode="broadcast">Broadcast</button>
+            </div>
+            <div class="dl-btn-row">
+              <button id="btn-jam-lock" class="dl-btn ${jam.locked ? "active" : ""}">${jam.locked ? "Unlock Room" : "Lock Room"}</button>
+              <button id="btn-jam-resync" class="dl-btn">Resync</button>
+              <button id="btn-jam-editname" class="dl-btn">Name</button>
+              <button id="btn-jam-leave" class="dl-btn" style="color:#f87171">Leave</button>
+            </div>
+          ` : `
+            <div class="dl-btn-row" style="justify-content:space-between;align-items:center">
+              <span style="font-size:11px;color:rgba(255,255,255,0.6)">Mode: <b>${escapeHtml(jam.mode.toUpperCase())}</b></span>
+              <button id="btn-jam-resync" class="dl-btn">Resync</button>
+              <button id="btn-jam-editname" class="dl-btn">Name</button>
+              <button id="btn-jam-leave" class="dl-btn" style="color:#f87171">Leave</button>
+            </div>
+          `}
+        </div>
+        <div class="dl-label" style="margin:6px 4px">Listening (${jam.participants.length})</div>
+        <div id="jam-members-list">
+          ${jam.participants.map((p) => {
+            const stIcon = p.status === "degraded" ? "⚠" : (p.status === "buffering" ? "⧗" : (p.status === "paused" ? "❚❚" : "▶"));
+            return `
+              <div class="jam-member">
+                <div class="jam-member-left">
+                  <span class="jam-color-dot" style="background:${escapeHtml(p.color || "#f59e0b")}"></span>
+                  <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(p.name)}</span>
+                  ${p.isHost ? '<span class="jam-host-tag">Host</span>' : ""}
+                </div>
+                <div class="jam-member-meta">
+                  <span>${stIcon} ${p.rttMs ? `${p.rttMs}ms` : ""}</span>
+                  ${jam.isHost && !p.isHost ? `
+                    <button class="jam-mini-act" data-host="${escapeHtml(p.id)}" title="Make Host">Crown</button>
+                    <button class="jam-mini-act danger" data-kick="${escapeHtml(p.id)}" title="Remove">×</button>
+                  ` : ""}
+                </div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      `;
+    } else if (jam.drawerTab === "queue") {
+      const canAdd = jam.isHost || jam.mode !== "broadcast";
+      const canManage = jam.isHost || jam.mode === "open";
+      const sv = jam.skipVotes || { count: 0, needed: 1, voters: [] };
+      const iVoted = (sv.voters || []).includes(jam.clientId);
+      innerHtml = `
+        <div class="dl-card" style="padding:10px">
+          <div class="dl-btn-row" style="margin-bottom:${canAdd ? "8px" : "0"}">
+            ${canManage ? `<button id="btn-jam-fairmix" class="dl-btn primary" style="flex:1">Fair Mix (People + Artists)</button>` : ""}
+            <button id="btn-jam-voteskip" class="dl-btn ${iVoted ? "active" : ""}">Skip ${sv.count}/${sv.needed}</button>
+          </div>
+          ${canAdd ? `
+            <div class="dl-path-row" style="margin-bottom:0">
+              <input id="jam-qsearch-in" class="dl-path-input" placeholder="Quick search & add to Jam…" />
+              <button id="btn-jam-qsearch" class="dl-btn">Find</button>
+            </div>
+            <div id="jam-qsearch-res" style="margin-top:6px"></div>
+          ` : `<p class="muted-note" style="font-size:11px">Broadcast mode: only host can add tracks.</p>`}
+        </div>
+        <div class="dl-label" style="margin:4px">Shared Queue (${state.queue.length})</div>
+        <div id="jam-shared-q">
+          ${state.queue.map((t, i) => {
+            const isCur = i === state.index;
+            const col = t.addedByColor || "rgba(255,255,255,0.22)";
+            const canDel = !isCur && (canManage || t.addedById === jam.clientId);
+            return `
+              <div class="jam-q-row ${isCur ? "active" : ""}" style="border-left-color:${escapeHtml(col)}" data-qidx="${i}">
+                <img src="${t.thumbnail}" alt="" onerror="this.src='/assets/logo.png'" />
+                <div class="srow-meta">
+                  <div class="srow-title">${escapeHtml(t.title)}</div>
+                  <div class="srow-artist">${escapeHtml(t.artist)}</div>
+                  ${t.addedBy ? `<div class="jam-q-added">Added by ${escapeHtml(t.addedBy)}</div>` : ""}
+                </div>
+                ${canDel ? `<button class="jam-mini-act danger" data-qrem="${i}" title="Remove">×</button>` : ""}
+              </div>
+            `;
+          }).join("")}
+        </div>
+      `;
+    } else {
+      innerHtml = `
+        <div class="dl-card">
+          <div class="dl-label">Quick Reactions</div>
+          <div class="jam-react-bar" style="margin-top:4px">
+            ${["🔥", "❤️", "⚡", "🎧", "😭", "⏭"].map((e) => `<button class="jam-react-btn" data-emoji="${e}">${e}</button>`).join("")}
+          </div>
+        </div>
+        <div class="dl-label" style="margin:4px">Mini-Chat (ephemeral · last 30)</div>
+        <div id="jam-chat-list" class="jam-chat-list">
+          ${jam.chat.length
+            ? jam.chat.map((m) => `<div class="jam-chat-msg"><b style="color:${escapeHtml(m.color || "#f59e0b")}">${escapeHtml(m.sender)}:</b>${escapeHtml(m.text)}</div>`).join("")
+            : `<span class="muted-note" style="font-size:11.5px">No messages yet. Say hi!</span>`}
+        </div>
+        <div class="dl-path-row">
+          <input id="jam-chat-in" class="dl-path-input" placeholder="Send a quick note…" maxlength="240" />
+          <button id="btn-jam-chat-send" class="dl-btn primary">Send</button>
+        </div>
+      `;
     }
-    body.querySelectorAll(".jam-react-btn").forEach((b) => {
+
+    body.innerHTML = tabsHtml + innerHtml;
+
+    body.querySelectorAll("[data-jtab]").forEach((b) => {
       b.addEventListener("click", () => {
-        if (jam.ws && jam.ws.readyState === 1) {
-          jam.ws.send(JSON.stringify({ type: "reaction", emoji: b.dataset.emoji }));
-        }
+        jam.drawerTab = b.dataset.jtab;
+        renderJamDrawer();
       });
     });
 
-    const mlist = $("jam-members-list");
-    jam.participants.forEach((p) => {
-      const row = document.createElement("div");
-      row.className = "jam-member";
-      row.innerHTML = `<span>${escapeHtml(p.name)}</span>${p.isHost ? '<span class="jam-host-tag">Host</span>' : '<span style="font-size:11px;color:rgba(255,255,255,0.5)">Synced</span>'}`;
-      mlist.appendChild(row);
-    });
-  }
+    if (jam.drawerTab === "room") {
+      $("btn-jam-copy")?.addEventListener("click", () => {
+        navigator.clipboard?.writeText(`${jam.code} · ${shareUrl}`).catch(() => {});
+        toast(`Copied code & invite link: ${jam.code}`);
+      });
+      $("btn-jam-qr")?.addEventListener("click", () => {
+        jam.showQr = !jam.showQr;
+        renderJamDrawer();
+      });
+      $("btn-jam-resync")?.addEventListener("click", () => {
+        jam.syncStatus = "buffering";
+        updateJamPill();
+        jamSend({ type: "resync_request" });
+        toast("Resyncing with room…");
+      });
+      $("btn-jam-editname")?.addEventListener("click", () => openUsernameModal(true));
+      $("btn-jam-leave")?.addEventListener("click", () => leaveJam(false));
+      $("btn-jam-lock")?.addEventListener("click", () => jamSend({ type: "set_locked", locked: !jam.locked }));
+      body.querySelectorAll("[data-mode]").forEach((b) => {
+        b.addEventListener("click", () => jamSend({ type: "set_mode", mode: b.dataset.mode }));
+      });
+      body.querySelectorAll("[data-host]").forEach((b) => {
+        b.addEventListener("click", () => jamSend({ type: "transfer_host", targetId: b.dataset.host }));
+      });
+      body.querySelectorAll("[data-kick]").forEach((b) => {
+        b.addEventListener("click", () => jamSend({ type: "kick", targetId: b.dataset.kick }));
+      });
+    } else if (jam.drawerTab === "queue") {
+      $("btn-jam-fairmix")?.addEventListener("click", () => {
+        const cur = currentTrack();
+        const played = state.index >= 0 ? state.queue.slice(0, state.index + 1) : [];
+        const upcoming = state.index >= 0 ? state.queue.slice(state.index + 1) : state.queue.slice();
+        const mixed = played.concat(fairMixQueue(upcoming, cur));
+        jamSend({ type: "queue_replace", queue: mixed, queueIndex: state.index, label: "Fair Mix applied" });
+      });
+      $("btn-jam-voteskip")?.addEventListener("click", () => jamSend({ type: "vote_skip" }));
+      const runQSearch = async () => {
+        const q = ($("jam-qsearch-in")?.value || "").trim();
+        if (!q) return;
+        const r = await fetch(`/api/search?q=${encodeURIComponent(q)}&filter=songs`);
+        const d = await r.json();
+        const resBox = $("jam-qsearch-res");
+        if (!resBox) return;
+        resBox.innerHTML = (d.tracks || []).slice(0, 5).map((t, i) => `
+          <div class="jam-q-row" data-addidx="${i}">
+            <img src="${t.thumbnail}" alt="" onerror="this.src='/assets/logo.png'" />
+            <div class="srow-meta">
+              <div class="srow-title">${escapeHtml(t.title)}</div>
+              <div class="srow-artist">${escapeHtml(t.artist)}</div>
+            </div>
+            <button class="srow-jam-btn">+ Add</button>
+          </div>
+        `).join("");
+        resBox.querySelectorAll("[data-addidx]").forEach((row) => {
+          row.addEventListener("click", () => {
+            addTrackToJam(d.tracks[Number(row.dataset.addidx)]);
+          });
+        });
+      };
+      $("btn-jam-qsearch")?.addEventListener("click", runQSearch);
+      $("jam-qsearch-in")?.addEventListener("keydown", (e) => { if (e.key === "Enter") runQSearch(); });
 
+      body.querySelectorAll("[data-qrem]").forEach((b) => {
+        b.addEventListener("click", (e) => {
+          e.stopPropagation();
+          jamSend({ type: "queue_remove", index: Number(b.dataset.qrem) });
+        });
+      });
+      body.querySelectorAll("[data-qidx]").forEach((row) => {
+        row.addEventListener("click", (e) => {
+          if (e.target.closest("[data-qrem]")) return;
+          if (jam.isHost || jam.mode === "open") {
+            playIndex(Number(row.dataset.qidx), true);
+          }
+        });
+      });
+    } else {
+      body.querySelectorAll(".jam-react-btn").forEach((b) => {
+        b.addEventListener("click", () => jamSend({ type: "reaction", emoji: b.dataset.emoji }));
+      });
+      const sendChat = () => {
+        const inp = $("jam-chat-in");
+        const txt = (inp?.value || "").trim();
+        if (!txt) return;
+        jamSend({ type: "chat_send", text: txt });
+        inp.value = "";
+      };
+      $("btn-jam-chat-send")?.addEventListener("click", sendChat);
+      $("jam-chat-in")?.addEventListener("keydown", (e) => { if (e.key === "Enter") sendChat(); });
+      const cl = $("jam-chat-list");
+      if (cl) cl.scrollTop = cl.scrollHeight;
+    }
+  }
 
   // ---------------- YouTube Session / Cookie Login ----------------
   async function refreshAuthStatus() {
@@ -1787,12 +2354,17 @@
             <div class="srow-artist">${escapeHtml(t.artist)}</div>
           </div>
           <div class="srow-dur">${t.duration ? fmtTime(t.duration) : ""}</div>
+          <button class="srow-jam-btn" title="Add to Jam Queue">+Jam</button>
           <button class="srow-dl-btn ${saved ? "done" : ""}" title="${saved ? "Downloaded" : "Download locally"}">
             ${saved
               ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"/></svg>'
               : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>'}
           </button>
         `;
+        row.querySelector(".srow-jam-btn").addEventListener("click", (e) => {
+          e.stopPropagation();
+          addTrackToJam(t);
+        });
         row.querySelector(".srow-dl-btn").addEventListener("click", (e) => {
           e.stopPropagation();
           downloadTrack(t);
@@ -2093,6 +2665,10 @@
     }
   });
 
+  $("menu-jam-add").addEventListener("click", () => {
+    $("more-menu").classList.add("hidden");
+    addTrackToJam(currentTrack());
+  });
   $("menu-radio").addEventListener("click", async () => {
     $("more-menu").classList.add("hidden");
     const t = currentTrack();
@@ -2262,6 +2838,33 @@
       .catch(() => {});
   }, 850);
 
+
+  function openUsernameModal(force = false) {
+    const saved = localStorage.getItem("bitu_jam_name") || "";
+    if (saved && !force) {
+      jam.name = saved;
+      return;
+    }
+    const modal = $("username-modal");
+    const input = $("um-input");
+    const submit = $("um-submit");
+    if (!modal || !input || !submit) return;
+    input.value = saved || "";
+    modal.classList.remove("hidden");
+    setTimeout(() => input.focus(), 40);
+
+    const finish = () => {
+      const val = (input.value || "").trim().slice(0, 24) || "Encore";
+      jam.name = val;
+      localStorage.setItem("bitu_jam_name", val);
+      modal.classList.add("hidden");
+      toast(`Username set to ${val}`);
+      if (state.drawerMode === "jam") renderJamDrawer();
+    };
+    submit.onclick = finish;
+    input.onkeydown = (e) => { if (e.key === "Enter") finish(); };
+  }
+
   function escapeHtml(str) {
     return String(str || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
@@ -2283,10 +2886,16 @@
 
   initWaveform();
   syncShuffleRepeatUI();
+  openUsernameModal(false);
   setVolume(0.85);
   loadLibrary();
   refreshDownloads(false);
   refreshAuthStatus();
   refreshAdblockStats();
   loadHome();
+  const urlJamCode = new URLSearchParams(location.search).get("jam");
+  if (urlJamCode) {
+    openDrawer("jam", "Jam Session");
+    connectJamSocket(urlJamCode, false);
+  }
 })();
