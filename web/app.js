@@ -38,6 +38,7 @@
     },
     isCloud: false,
     auth: { authenticated: false, source: "none", label: "YT Login" },
+    account: { authenticated: false, user: null, token: localStorage.getItem("bitu_acct_token") || "", clientId: "", friends: [], lastOverlap: null },
     searchFilter: "songs",
     drawerMode: null,
   };
@@ -709,6 +710,7 @@
     state.sponsorSegments = [];
     const t = currentTrack();
     recordPlayedTrack(t);
+    recordPlayToCloud(t);
     wantPlaying = !!autoplay;
     isBuffering = !!autoplay;
 
@@ -2074,6 +2076,301 @@
     });
   }
 
+
+  // ---------------- v8.0 Google Account, Friends, Sync & Blends ----------------
+  function acctHeaders(extra = {}) {
+    const h = Object.assign({ "Content-Type": "application/json" }, extra);
+    if (state.account.token) h["Authorization"] = `Bearer ${state.account.token}`;
+    return h;
+  }
+
+  function updateAccountPill() {
+    const btn = $("btn-account");
+    const lbl = $("acct-pill-label");
+    if (!btn || !lbl) return;
+    const ok = !!state.account.authenticated && !!state.account.user;
+    btn.classList.toggle("acct-ok", ok);
+    lbl.textContent = ok ? (state.account.user.name.split(" ")[0] || "Account") : "Sign In";
+  }
+
+  async function refreshAccountState() {
+    try {
+      const [cfgR, meR] = await Promise.all([
+        fetch("/api/auth/config"),
+        fetch("/api/me", { headers: acctHeaders() }),
+      ]);
+      const cfg = await cfgR.json();
+      const me = await meR.json();
+      state.account.clientId = cfg.clientId || "";
+      state.account.authenticated = !!me.authenticated;
+      state.account.user = me.user || null;
+      if (state.account.authenticated) {
+        const fr = await fetch("/api/friends", { headers: acctHeaders() });
+        if (fr.ok) {
+          const fd = await fr.json();
+          state.account.friends = fd.friends || [];
+        }
+      } else {
+        state.account.friends = [];
+      }
+      updateAccountPill();
+      if (state.drawerMode === "account") renderAccountDrawer();
+    } catch (_) {}
+  }
+
+  async function syncLibraryToCloud() {
+    if (!state.account.authenticated) return;
+    try {
+      await fetch("/api/playlists/sync", {
+        method: "POST",
+        headers: acctHeaders(),
+        body: JSON.stringify({
+          liked: state.library.liked || [],
+          playlists: state.library.playlists || [],
+        }),
+      });
+    } catch (_) {}
+  }
+
+  function recordPlayToCloud(track) {
+    if (!state.account.authenticated || !track || !track.videoId) return;
+    fetch("/api/history/play", {
+      method: "POST",
+      headers: acctHeaders(),
+      body: JSON.stringify({
+        videoId: track.videoId,
+        title: track.title || "",
+        artist: track.artist || "",
+      }),
+    }).catch(() => {});
+  }
+
+  function ensureGisScript() {
+    return new Promise((resolve) => {
+      if (window.google && window.google.accounts && window.google.accounts.id) {
+        resolve(true);
+        return;
+      }
+      if (document.getElementById("gis-script")) {
+        setTimeout(() => resolve(!!(window.google && window.google.accounts && window.google.accounts.id)), 800);
+        return;
+      }
+      const s = document.createElement("script");
+      s.id = "gis-script";
+      s.src = "https://accounts.google.com/gsi/client";
+      s.async = true;
+      s.defer = true;
+      s.onload = () => resolve(true);
+      s.onerror = () => resolve(false);
+      document.head.appendChild(s);
+    });
+  }
+
+  async function signInWithGoogleToken(idToken) {
+    const r = await fetch("/api/auth/google", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id_token: idToken }),
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || "Google sign-in failed");
+    state.account.token = d.token || "";
+    if (state.account.token) localStorage.setItem("bitu_acct_token", state.account.token);
+    state.account.authenticated = true;
+    state.account.user = d.user;
+    await syncLibraryToCloud();
+    await refreshAccountState();
+    toast(`Signed in as ${d.user.name}`);
+  }
+
+  function renderAccountDrawer() {
+    const body = $("drawer-body");
+    const acc = state.account;
+
+    if (!acc.authenticated || !acc.user) {
+      body.innerHTML = `
+        <div class="dl-card">
+          <div class="dl-label">Google Account & Social Blends</div>
+          <p class="muted-note" style="font-size:12px;line-height:1.5;margin-bottom:10px">
+            Sign in with Google to save friends, sync playlists, generate <b>Blended Playlists</b>, and see <b>Playlist Match %</b> + <b>Listening Match %</b>.
+          </p>
+          ${acc.clientId ? `<div id="gis-btn-slot" style="margin-bottom:10px"></div>` : `
+            <p class="muted-note" style="font-size:11px;color:#fbbf24;margin-bottom:8px">
+              Set <b>GOOGLE_CLIENT_ID</b> on Render (or paste a Google ID token below for local dev).
+            </p>
+          `}
+          <input id="acct-manual-token" class="dl-path-input" style="width:100%;margin-bottom:8px" placeholder="Paste Google ID token (dev fallback)…" />
+          <button id="btn-acct-token-login" class="dl-btn primary" style="width:100%">Sign In with Token</button>
+        </div>
+      `;
+      if (acc.clientId) {
+        ensureGisScript().then((ok) => {
+          if (!ok) return;
+          const slot = document.getElementById("gis-btn-slot");
+          if (!slot) return;
+          window.google.accounts.id.initialize({
+            client_id: acc.clientId,
+            callback: (resp) => {
+              if (resp && resp.credential) {
+                signInWithGoogleToken(resp.credential).catch((e) => toast(e.message));
+              }
+            },
+          });
+          window.google.accounts.id.renderButton(slot, { theme: "filled_black", size: "large", width: 290 });
+        });
+      }
+      $("btn-acct-token-login")?.addEventListener("click", async () => {
+        const tok = ($("acct-manual-token")?.value || "").trim();
+        if (!tok) return toast("Paste a Google ID token first");
+        try { await signInWithGoogleToken(tok); } catch (e) { toast(e.message); }
+      });
+      return;
+    }
+
+    const u = acc.user;
+    const friends = acc.friends || [];
+    body.innerHTML = `
+      <div class="dl-card">
+        <div class="acct-profile-row">
+          <img class="acct-avatar" src="${escapeHtml(u.picture || "/assets/logo.png")}" alt="" onerror="this.src='/assets/logo.png'" />
+          <div style="min-width:0;flex:1">
+            <div style="font-size:13.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(u.name)}</div>
+            <div style="font-size:11px;color:rgba(255,255,255,0.55)">${escapeHtml(u.email)}</div>
+          </div>
+          <button id="btn-acct-logout" class="dl-btn" style="color:#f87171">Out</button>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
+          <span class="acct-code-pill">${escapeHtml(u.friendCode)}</span>
+          <button id="btn-acct-copy" class="dl-btn">Copy Code</button>
+          <button id="btn-acct-sync" class="dl-btn primary">Sync Now</button>
+        </div>
+        <div class="dl-btn-row">
+          ${["private", "friends", "blend"].map((p) => `<button class="dl-btn ${u.privacy === p ? "active" : ""}" data-priv="${p}">Privacy: ${p}</button>`).join("")}
+        </div>
+      </div>
+
+      <div class="dl-card">
+        <div class="dl-label">Add Friend by Code</div>
+        <div class="dl-path-row" style="margin-bottom:0">
+          <input id="acct-fcode-in" class="dl-path-input" placeholder="BITU-XXXXX" style="text-transform:uppercase" />
+          <button id="btn-acct-fadd" class="dl-btn primary">Add</button>
+        </div>
+      </div>
+
+      <div class="dl-label" style="margin:6px 4px">Friends & Taste Overlap (${friends.length})</div>
+      <div id="acct-friends-list">
+        ${friends.length ? friends.map((f) => {
+          const ov = f.overlap || {};
+          return `
+            <div class="acct-friend-card">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                <div style="min-width:0">
+                  <div style="font-size:13px;font-weight:700">${escapeHtml(f.name)}</div>
+                  <div style="font-size:10.5px;color:rgba(255,255,255,0.5)">${escapeHtml(f.friendCode)} · ${escapeHtml(f.privacy)}</div>
+                </div>
+                <div style="display:flex;gap:4px">
+                  <button class="dl-btn primary" data-blend="${escapeHtml(f.id)}">Blend</button>
+                  <button class="dl-btn" data-fpl="${escapeHtml(f.id)}">Lists</button>
+                </div>
+              </div>
+              <div class="acct-overlap-bar">
+                <span>Playlist: <b>${ov.playlistMatchPct ?? 0}%</b></span>
+                <span>Listening: <b>${ov.listeningMatchPct ?? 0}%</b></span>
+                <span>Shared: <b>${ov.sharedSongsCount ?? 0}</b></span>
+              </div>
+            </div>
+          `;
+        }).join("") : `<p class="muted-note" style="font-size:12px;padding:4px">Share your code above to add friends and compare overlap %.</p>`}
+      </div>
+      <div id="acct-friend-pl-box"></div>
+    `;
+
+    $("btn-acct-copy")?.addEventListener("click", () => {
+      navigator.clipboard?.writeText(u.friendCode).catch(() => {});
+      toast("Copied friend code");
+    });
+    $("btn-acct-sync")?.addEventListener("click", async () => {
+      await syncLibraryToCloud();
+      await refreshAccountState();
+      toast("Playlists synced to account");
+    });
+    $("btn-acct-logout")?.addEventListener("click", async () => {
+      await fetch("/api/auth/google/logout", { method: "POST" });
+      state.account.token = "";
+      localStorage.removeItem("bitu_acct_token");
+      state.account.authenticated = false;
+      state.account.user = null;
+      updateAccountPill();
+      renderAccountDrawer();
+      toast("Signed out");
+    });
+    body.querySelectorAll("[data-priv]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        await fetch("/api/me/privacy", {
+          method: "POST",
+          headers: acctHeaders(),
+          body: JSON.stringify({ privacy: b.dataset.priv }),
+        });
+        await refreshAccountState();
+      });
+    });
+    $("btn-acct-fadd")?.addEventListener("click", async () => {
+      const code = ($("acct-fcode-in")?.value || "").trim();
+      if (!code) return;
+      const r = await fetch("/api/friends/add", {
+        method: "POST",
+        headers: acctHeaders(),
+        body: JSON.stringify({ friend_code: code }),
+      });
+      const d = await r.json();
+      if (!r.ok) return toast(d.detail || "Could not add friend");
+      toast(`Added ${d.friend.name}`);
+      await refreshAccountState();
+    });
+    body.querySelectorAll("[data-blend]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const fid = b.dataset.blend;
+        const r = await fetch("/api/blend/create", {
+          method: "POST",
+          headers: acctHeaders(),
+          body: JSON.stringify({ friend_ids: [fid], save: true }),
+        });
+        const d = await r.json();
+        if (!r.ok) return toast(d.detail || "Blend failed");
+        await loadLibrary();
+        if (d.playlist?.tracks?.length) {
+          setQueue(d.playlist.tracks, 0, d.playlist.name);
+          playIndex(0, true);
+        }
+        toast(`Created "${d.playlist.name}" (${d.playlist.tracks.length} tracks)`);
+      });
+    });
+    body.querySelectorAll("[data-fpl]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const fid = b.dataset.fpl;
+        const r = await fetch(`/api/friends/${encodeURIComponent(fid)}/playlists`, { headers: acctHeaders() });
+        const d = await r.json();
+        const box = $("acct-friend-pl-box");
+        if (!box) return;
+        if (!r.ok) {
+          box.innerHTML = `<div class="dl-card"><span class="muted-note">${escapeHtml(d.detail || "Private")}</span></div>`;
+          return;
+        }
+        const pls = d.playlists || [];
+        box.innerHTML = `<div class="dl-card"><div class="dl-label">${escapeHtml(d.friend.name)}'s Playlists</div>${pls.length ? pls.map((pl, idx) => `<div class="qrow" data-fplplay="${idx}"><div class="srow-meta"><div class="srow-title">${escapeHtml(pl.name)}</div><div class="srow-artist">${(pl.tracks || []).length} tracks</div></div></div>`).join("") : `<span class="muted-note">No synced playlists</span>`}</div>`;
+        box.querySelectorAll("[data-fplplay]").forEach((row) => {
+          row.addEventListener("click", () => {
+            const pl = pls[Number(row.dataset.fplplay)];
+            if (pl?.tracks?.length) {
+              setQueue(pl.tracks, 0, `${d.friend.name} · ${pl.name}`);
+              playIndex(0, true);
+            }
+          });
+        });
+      });
+    });
+  }
+
   // ---------------- Lyrics & Artist Info ----------------
   function parseLrc(lrcText) {
     if (!lrcText) return [];
@@ -2427,6 +2724,8 @@
       renderJamDrawer();
     } else if (mode === "auth") {
       renderAuthDrawer();
+    } else if (mode === "account") {
+      renderAccountDrawer();
     }
   }
 
@@ -2541,6 +2840,7 @@
         body: JSON.stringify({ name }),
       });
       await loadLibrary();
+      syncLibraryToCloud();
       renderLibraryDrawer();
       toast(`Created "${name}"`);
     });
@@ -2620,6 +2920,7 @@
   $("btn-downloads").addEventListener("click", () => openDrawer("downloads", "Downloads"));
   $("btn-jam").addEventListener("click", () => openDrawer("jam", "Jam Session"));
   $("btn-auth").addEventListener("click", () => openDrawer("auth", "YouTube Login"));
+  $("btn-account").addEventListener("click", () => openDrawer("account", "Account & Blends"));
   $("drawer-close").addEventListener("click", () => {
     $("side-drawer").classList.add("hidden");
     state.drawerMode = null;
@@ -2645,6 +2946,7 @@
     });
     const d = await r.json();
     await loadLibrary();
+    syncLibraryToCloud();
     $("btn-like").classList.toggle("liked", d.liked);
     toast(d.liked ? "Saved to Liked Songs" : "Removed from Liked Songs");
   });
@@ -2890,6 +3192,7 @@
   setVolume(0.85);
   loadLibrary();
   refreshDownloads(false);
+  refreshAccountState();
   refreshAuthStatus();
   refreshAdblockStats();
   loadHome();

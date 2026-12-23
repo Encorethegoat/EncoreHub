@@ -7,6 +7,10 @@ import subprocess
 import sys
 import threading
 import time
+import base64
+import hashlib
+import hmac
+import sqlite3
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -32,6 +36,11 @@ try:
 except ImportError:
     YTMusic = None
 
+try:
+    import jwt as _pyjwt
+except ImportError:
+    _pyjwt = None
+
 # Paths (dev + PyInstaller frozen safe)
 if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
     BASE_DIR = Path(sys._MEIPASS)
@@ -47,6 +56,9 @@ DOWNLOADS_FILE = APP_DATA_DIR / "downloads.json"
 DEFAULT_DOWNLOAD_DIR = Path.home() / "Music" / "Bituplayer"
 COOKIES_FILE = APP_DATA_DIR / "cookies.txt"
 RENDER_SECRET_COOKIES = Path("/etc/secrets/cookies.txt")
+ACCOUNTS_DB = Path(os.environ.get("BITU_DB_PATH", str(APP_DATA_DIR / "accounts.db")))
+GOOGLE_CLIENT_ID = (os.environ.get("GOOGLE_CLIENT_ID") or "").strip()
+AUTH_JWT_SECRET = (os.environ.get("AUTH_JWT_SECRET") or "").strip()
 IS_CLOUD = bool(
     os.environ.get("RENDER")
     or os.environ.get("RENDER_EXTERNAL_URL")
@@ -1171,6 +1183,693 @@ def _open_folder_in_os(path_str: str) -> None:
         subprocess.Popen(["open", str(p)])
     else:
         subprocess.Popen(["xdg-open", str(p)])
+
+
+# ----------------- v8.0 Google Auth, Friends, Synced Playlists, Blends & Overlap % -----------------
+
+_DB_LOCK = threading.Lock()
+_AUTH_FALLBACK_SECRET = hashlib.sha256(f"bitu-auth::{APP_DATA_DIR}".encode()).digest()
+
+
+def _jwt_secret() -> bytes:
+    if AUTH_JWT_SECRET:
+        return AUTH_JWT_SECRET.encode("utf-8")
+    return _AUTH_FALLBACK_SECRET
+
+
+def _b64url_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(s: str) -> bytes:
+    pad = "=" * ((4 - len(s) % 4) % 4)
+    return base64.urlsafe_b64decode((s + pad).encode("ascii"))
+
+
+def _sign_session_token(user_id: str, ttl_days: int = 30) -> str:
+    payload = {
+        "sub": user_id,
+        "iat": int(time.time()),
+        "exp": int(time.time()) + ttl_days * 86400,
+    }
+    if _pyjwt is not None:
+        try:
+            return _pyjwt.encode(payload, _jwt_secret(), algorithm="HS256")
+        except Exception:
+            pass
+    header_b = _b64url_encode(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    payload_b = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode())
+    msg = f"{header_b}.{payload_b}".encode("ascii")
+    sig = hmac.new(_jwt_secret(), msg, hashlib.sha256).digest()
+    return f"{header_b}.{payload_b}.{_b64url_encode(sig)}"
+
+
+def _verify_session_token(token: str) -> Optional[str]:
+    if not token:
+        return None
+    token = token.strip()
+    if _pyjwt is not None:
+        try:
+            data = _pyjwt.decode(token, _jwt_secret(), algorithms=["HS256"])
+            sub = data.get("sub")
+            return str(sub) if sub else None
+        except Exception:
+            return None
+    parts = token.split(".")
+    if len(parts) != 3:
+        return None
+    msg = f"{parts[0]}.{parts[1]}".encode("ascii")
+    expected = hmac.new(_jwt_secret(), msg, hashlib.sha256).digest()
+    try:
+        actual = _b64url_decode(parts[2])
+    except Exception:
+        return None
+    if not hmac.compare_digest(expected, actual):
+        return None
+    try:
+        payload = json.loads(_b64url_decode(parts[1]))
+        if int(payload.get("exp", 0)) < int(time.time()):
+            return None
+        sub = payload.get("sub")
+        return str(sub) if sub else None
+    except Exception:
+        return None
+
+
+def _init_accounts_db() -> None:
+    ACCOUNTS_DB.parent.mkdir(parents=True, exist_ok=True)
+    with _DB_LOCK:
+        conn = sqlite3.connect(str(ACCOUNTS_DB))
+        try:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS users (
+                    id TEXT PRIMARY KEY,
+                    google_sub TEXT UNIQUE NOT NULL,
+                    email TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    picture TEXT DEFAULT '',
+                    friend_code TEXT UNIQUE NOT NULL,
+                    privacy TEXT DEFAULT 'friends',
+                    created_at REAL NOT NULL
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS friendships (
+                    user_id TEXT NOT NULL,
+                    friend_id TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    PRIMARY KEY (user_id, friend_id)
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS user_playlists (
+                    user_id TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY (user_id)
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS play_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL,
+                    video_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    artist TEXT NOT NULL,
+                    played_at REAL NOT NULL
+                )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_plays_user ON play_events(user_id, played_at)")
+            conn.commit()
+        finally:
+            conn.close()
+
+
+_init_accounts_db()
+
+
+def _gen_friend_code(conn: sqlite3.Connection) -> str:
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    for _ in range(30):
+        code = "BITU-" + "".join(random.choices(alphabet, k=5))
+        row = conn.execute("SELECT 1 FROM users WHERE friend_code = ?", (code,)).fetchone()
+        if not row:
+            return code
+    return "BITU-" + uuid.uuid4().hex[:6].upper()
+
+
+def _db_user_row(conn: sqlite3.Connection, user_id: str) -> Optional[Dict[str, Any]]:
+    row = conn.execute(
+        "SELECT id, google_sub, email, name, picture, friend_code, privacy, created_at FROM users WHERE id = ?",
+        (user_id,),
+    ).fetchone()
+    if not row:
+        return None
+    return {
+        "id": row[0],
+        "email": row[2],
+        "name": row[3],
+        "picture": row[4],
+        "friendCode": row[5],
+        "privacy": row[6] or "friends",
+        "createdAt": row[7],
+    }
+
+
+def _get_current_user(request: Request) -> Optional[Dict[str, Any]]:
+    auth_hdr = request.headers.get("authorization") or ""
+    token = ""
+    if auth_hdr.lower().startswith("bearer "):
+        token = auth_hdr[7:].strip()
+    if not token:
+        token = (request.cookies.get("bitu_session") or "").strip()
+    uid = _verify_session_token(token)
+    if not uid:
+        return None
+    with _DB_LOCK:
+        conn = sqlite3.connect(str(ACCOUNTS_DB))
+        try:
+            return _db_user_row(conn, uid)
+        finally:
+            conn.close()
+
+
+def _require_user(request: Request) -> Dict[str, Any]:
+    u = _get_current_user(request)
+    if not u:
+        raise HTTPException(status_code=401, detail="Sign in with Google first")
+    return u
+
+
+async def _verify_google_id_token(id_token: str) -> Dict[str, Any]:
+    token = (id_token or "").strip()
+    if not token:
+        raise HTTPException(status_code=400, detail="Missing Google ID token")
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        r = await client.get("https://oauth2.googleapis.com/tokeninfo", params={"id_token": token})
+    if r.status_code != 200:
+        raise HTTPException(status_code=401, detail="Invalid Google ID token")
+    info = r.json()
+    if info.get("email_verified") not in ("true", True):
+        raise HTTPException(status_code=401, detail="Google email is not verified")
+    aud = (info.get("aud") or "").strip()
+    if GOOGLE_CLIENT_ID and aud != GOOGLE_CLIENT_ID:
+        raise HTTPException(status_code=401, detail="Google token audience mismatch")
+    sub = (info.get("sub") or "").strip()
+    email = (info.get("email") or "").strip()
+    if not sub or not email:
+        raise HTTPException(status_code=401, detail="Incomplete Google profile")
+    name = (info.get("name") or email.split("@")[0]).strip()[:60]
+    picture = (info.get("picture") or "").strip()
+    return {"sub": sub, "email": email, "name": name, "picture": picture}
+
+
+def _norm_song_key(track: Dict[str, Any]) -> str:
+    vid = (track.get("videoId") or "").strip().lower()
+    if vid:
+        return f"vid:{vid}"
+    title = re.sub(r"\s+", " ", (track.get("title") or "").strip().lower())
+    artist = re.sub(r"\s+", " ", (track.get("artist") or "").strip().lower())
+    return f"ta:{artist}::{title}"
+
+
+def _norm_artist_key(artist_raw: str) -> str:
+    s = (artist_raw or "").lower()
+    s = re.sub(r"\s*-\s*topic\b", "", s)
+    s = s.split(",")[0].split("&")[0].split("feat.")[0].split("ft.")[0]
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _extract_user_catalog(conn: sqlite3.Connection, user_id: str) -> Dict[str, Any]:
+    row = conn.execute("SELECT payload_json FROM user_playlists WHERE user_id = ?", (user_id,)).fetchone()
+    payload = {"liked": [], "playlists": []}
+    if row and row[0]:
+        try:
+            parsed = json.loads(row[0])
+            if isinstance(parsed, dict):
+                payload = {
+                    "liked": parsed.get("liked") if isinstance(parsed.get("liked"), list) else [],
+                    "playlists": parsed.get("playlists") if isinstance(parsed.get("playlists"), list) else [],
+                }
+        except Exception:
+            pass
+    plays = conn.execute(
+        "SELECT video_id, title, artist, played_at FROM play_events WHERE user_id = ? ORDER BY played_at DESC LIMIT 500",
+        (user_id,),
+    ).fetchall()
+    return {"liked": payload["liked"], "playlists": payload["playlists"], "plays": plays}
+
+
+def _compute_overlap_metrics(cat_a: Dict[str, Any], cat_b: Dict[str, Any]) -> Dict[str, Any]:
+    songs_a = set()
+    songs_b = set()
+    for t in cat_a["liked"]:
+        if isinstance(t, dict):
+            songs_a.add(_norm_song_key(t))
+    for pl in cat_a["playlists"]:
+        for t in (pl.get("tracks") or []):
+            if isinstance(t, dict):
+                songs_a.add(_norm_song_key(t))
+
+    for t in cat_b["liked"]:
+        if isinstance(t, dict):
+            songs_b.add(_norm_song_key(t))
+    for pl in cat_b["playlists"]:
+        for t in (pl.get("tracks") or []):
+            if isinstance(t, dict):
+                songs_b.add(_norm_song_key(t))
+
+    union_songs = songs_a | songs_b
+    shared_songs = songs_a & songs_b
+    playlist_match_pct = round((len(shared_songs) / len(union_songs)) * 100, 1) if union_songs else 0.0
+
+    # Time-decayed artist affinity vector for listening taste match %
+    now = time.time()
+
+    def _artist_vec(cat: Dict[str, Any]) -> Dict[str, float]:
+        vec: Dict[str, float] = {}
+        for vid, title, artist, ts in cat["plays"]:
+            ak = _norm_artist_key(artist or "")
+            if not ak:
+                continue
+            age_days = max(0.0, (now - float(ts or now)) / 86400.0)
+            decay = 0.5 ** (age_days / 30.0)
+            vec[ak] = vec.get(ak, 0.0) + decay
+        # Fallback to playlist artists if play history is sparse
+        if not vec:
+            for t in cat["liked"]:
+                if isinstance(t, dict):
+                    ak = _norm_artist_key(t.get("artist") or "")
+                    if ak:
+                        vec[ak] = vec.get(ak, 0.0) + 1.0
+            for pl in cat["playlists"]:
+                for t in (pl.get("tracks") or []):
+                    if isinstance(t, dict):
+                        ak = _norm_artist_key(t.get("artist") or "")
+                        if ak:
+                            vec[ak] = vec.get(ak, 0.0) + 0.5
+        return vec
+
+    va = _artist_vec(cat_a)
+    vb = _artist_vec(cat_b)
+    common_artists = set(va.keys()) & set(vb.keys())
+    if va and vb and common_artists:
+        dot = sum(va[k] * vb[k] for k in common_artists)
+        na = sum(v * v for v in va.values()) ** 0.5
+        nb = sum(v * v for v in vb.values()) ** 0.5
+        listening_match_pct = round((dot / (na * nb)) * 100, 1) if (na * nb) > 0 else 0.0
+    else:
+        listening_match_pct = 0.0
+
+    top_shared_artists = sorted(common_artists, key=lambda k: min(va[k], vb[k]), reverse=True)[:5]
+    return {
+        "playlistMatchPct": playlist_match_pct,
+        "listeningMatchPct": listening_match_pct,
+        "sharedSongsCount": len(shared_songs),
+        "totalUniqueSongs": len(union_songs),
+        "topSharedArtists": top_shared_artists,
+    }
+
+
+def _build_blend_tracks(user_ids: List[str], limit: int = 40) -> List[Dict[str, Any]]:
+    with _DB_LOCK:
+        conn = sqlite3.connect(str(ACCOUNTS_DB))
+        try:
+            buckets: List[List[Dict[str, Any]]] = []
+            for uid in user_ids:
+                u = _db_user_row(conn, uid)
+                tag = u["name"] if u else uid[:8]
+                cat = _extract_user_catalog(conn, uid)
+                pool: List[Dict[str, Any]] = []
+                seen = set()
+                for t in cat["liked"]:
+                    if isinstance(t, dict) and t.get("videoId") and t["videoId"] not in seen:
+                        seen.add(t["videoId"])
+                        item = dict(t)
+                        item["blendFrom"] = tag
+                        pool.append(item)
+                for pl in cat["playlists"]:
+                    for t in (pl.get("tracks") or []):
+                        if isinstance(t, dict) and t.get("videoId") and t["videoId"] not in seen:
+                            seen.add(t["videoId"])
+                            item = dict(t)
+                            item["blendFrom"] = tag
+                            pool.append(item)
+                random.shuffle(pool)
+                buckets.append(pool)
+        finally:
+            conn.close()
+
+    blended: List[Dict[str, Any]] = []
+    used_vids = set()
+    added = True
+    while added and len(blended) < limit:
+        added = False
+        for b in buckets:
+            while b:
+                cand = b.pop(0)
+                vid = cand.get("videoId")
+                if vid and vid not in used_vids:
+                    used_vids.add(vid)
+                    blended.append(cand)
+                    added = True
+                    break
+            if len(blended) >= limit:
+                break
+
+    # Artist-aware spacing pass so blended tracks don't clump by artist
+    spaced: List[Dict[str, Any]] = []
+    rem = list(blended)
+    while rem:
+        last_art = _norm_artist_key(spaced[-1].get("artist") or "") if spaced else ""
+        pick_idx = 0
+        if last_art:
+            for i, cand in enumerate(rem):
+                if _norm_artist_key(cand.get("artist") or "") != last_art:
+                    pick_idx = i
+                    break
+        spaced.append(rem.pop(pick_idx))
+    return spaced[:limit]
+
+
+class GoogleLoginReq(BaseModel):
+    id_token: str
+
+
+@app.get("/api/auth/config")
+async def google_auth_config():
+    return {
+        "enabled": bool(GOOGLE_CLIENT_ID),
+        "clientId": GOOGLE_CLIENT_ID,
+        "jwtLibrary": _pyjwt is not None,
+    }
+
+
+@app.post("/api/auth/google")
+async def google_login(body: GoogleLoginReq, response: Response):
+    profile = await _verify_google_id_token(body.id_token)
+    now = time.time()
+    with _DB_LOCK:
+        conn = sqlite3.connect(str(ACCOUNTS_DB))
+        try:
+            row = conn.execute("SELECT id FROM users WHERE google_sub = ?", (profile["sub"],)).fetchone()
+            if row:
+                uid = row[0]
+                conn.execute(
+                    "UPDATE users SET email = ?, name = ?, picture = ? WHERE id = ?",
+                    (profile["email"], profile["name"], profile["picture"], uid),
+                )
+            else:
+                uid = uuid.uuid4().hex[:16]
+                fcode = _gen_friend_code(conn)
+                conn.execute(
+                    "INSERT INTO users (id, google_sub, email, name, picture, friend_code, privacy, created_at) VALUES (?, ?, ?, ?, ?, ?, 'friends', ?)",
+                    (uid, profile["sub"], profile["email"], profile["name"], profile["picture"], fcode, now),
+                )
+                # Seed synced playlists from local library on first login if empty
+                existing_pl = conn.execute("SELECT 1 FROM user_playlists WHERE user_id = ?", (uid,)).fetchone()
+                if not existing_pl:
+                    local_lib = _load_library()
+                    conn.execute(
+                        "INSERT INTO user_playlists (user_id, payload_json, updated_at) VALUES (?, ?, ?)",
+                        (uid, json.dumps({"liked": local_lib.get("liked", []), "playlists": local_lib.get("playlists", [])}), now),
+                    )
+            conn.commit()
+            user = _db_user_row(conn, uid)
+        finally:
+            conn.close()
+
+    token = _sign_session_token(uid)
+    response.set_cookie(
+        key="bitu_session",
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=IS_CLOUD,
+        max_age=30 * 86400,
+        path="/",
+    )
+    return {"ok": True, "token": token, "user": user}
+
+
+@app.post("/api/auth/google/logout")
+async def google_logout(response: Response):
+    response.delete_cookie("bitu_session", path="/")
+    return {"ok": True}
+
+
+@app.get("/api/me")
+async def get_me(request: Request):
+    user = _get_current_user(request)
+    if not user:
+        return {"authenticated": False, "user": None}
+    with _DB_LOCK:
+        conn = sqlite3.connect(str(ACCOUNTS_DB))
+        try:
+            cat = _extract_user_catalog(conn, user["id"])
+            friend_cnt = conn.execute(
+                "SELECT COUNT(*) FROM friendships WHERE user_id = ?", (user["id"],)
+            ).fetchone()[0]
+        finally:
+            conn.close()
+    return {
+        "authenticated": True,
+        "user": user,
+        "friendsCount": friend_cnt,
+        "likedCount": len(cat["liked"]),
+        "playlistsCount": len(cat["playlists"]),
+        "playsCount": len(cat["plays"]),
+    }
+
+
+class PrivacyReq(BaseModel):
+    privacy: str
+
+
+@app.post("/api/me/privacy")
+async def set_privacy(body: PrivacyReq, request: Request):
+    user = _require_user(request)
+    priv = (body.privacy or "friends").lower()
+    if priv not in ("private", "friends", "blend"):
+        raise HTTPException(status_code=400, detail="Privacy must be private, friends, or blend")
+    with _DB_LOCK:
+        conn = sqlite3.connect(str(ACCOUNTS_DB))
+        try:
+            conn.execute("UPDATE users SET privacy = ? WHERE id = ?", (priv, user["id"]))
+            conn.commit()
+            updated = _db_user_row(conn, user["id"])
+        finally:
+            conn.close()
+    return {"ok": True, "user": updated}
+
+
+class AddFriendReq(BaseModel):
+    friend_code: str
+
+
+@app.get("/api/friends")
+async def list_friends(request: Request):
+    user = _require_user(request)
+    with _DB_LOCK:
+        conn = sqlite3.connect(str(ACCOUNTS_DB))
+        try:
+            my_cat = _extract_user_catalog(conn, user["id"])
+            rows = conn.execute(
+                """
+                SELECT u.id, u.name, u.picture, u.friend_code, u.privacy
+                FROM friendships f
+                JOIN users u ON u.id = f.friend_id
+                WHERE f.user_id = ?
+                ORDER BY u.name ASC
+                """,
+                (user["id"],),
+            ).fetchall()
+            friends = []
+            for fid, fname, fpic, fcode, fpriv in rows:
+                fcat = _extract_user_catalog(conn, fid)
+                if fpriv == "private":
+                    overlap = {"playlistMatchPct": 0.0, "listeningMatchPct": 0.0, "sharedSongsCount": 0, "totalUniqueSongs": 0, "topSharedArtists": []}
+                else:
+                    overlap = _compute_overlap_metrics(my_cat, fcat)
+                friends.append({
+                    "id": fid,
+                    "name": fname,
+                    "picture": fpic,
+                    "friendCode": fcode,
+                    "privacy": fpriv,
+                    "playlistsCount": len(fcat["playlists"]) if fpriv != "private" else 0,
+                    "overlap": overlap,
+                })
+        finally:
+            conn.close()
+    return {"friends": friends}
+
+
+@app.post("/api/friends/add")
+async def add_friend(body: AddFriendReq, request: Request):
+    user = _require_user(request)
+    code = (body.friend_code or "").strip().upper()
+    if not code:
+        raise HTTPException(status_code=400, detail="Enter a friend code")
+    with _DB_LOCK:
+        conn = sqlite3.connect(str(ACCOUNTS_DB))
+        try:
+            target = conn.execute("SELECT id, name, friend_code FROM users WHERE friend_code = ?", (code,)).fetchone()
+            if not target:
+                raise HTTPException(status_code=404, detail="Friend code not found")
+            fid = target[0]
+            if fid == user["id"]:
+                raise HTTPException(status_code=400, detail="You cannot add yourself")
+            now = time.time()
+            conn.execute("INSERT OR IGNORE INTO friendships (user_id, friend_id, created_at) VALUES (?, ?, ?)", (user["id"], fid, now))
+            conn.execute("INSERT OR IGNORE INTO friendships (user_id, friend_id, created_at) VALUES (?, ?, ?)", (fid, user["id"], now))
+            conn.commit()
+        finally:
+            conn.close()
+    return {"ok": True, "friend": {"id": fid, "name": target[1], "friendCode": target[2]}}
+
+
+@app.delete("/api/friends/{friend_id}")
+async def remove_friend(friend_id: str, request: Request):
+    user = _require_user(request)
+    with _DB_LOCK:
+        conn = sqlite3.connect(str(ACCOUNTS_DB))
+        try:
+            conn.execute("DELETE FROM friendships WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)", (user["id"], friend_id, friend_id, user["id"]))
+            conn.commit()
+        finally:
+            conn.close()
+    return {"ok": True}
+
+
+class SyncPlaylistsReq(BaseModel):
+    liked: List[Dict[str, Any]] = []
+    playlists: List[Dict[str, Any]] = []
+
+
+@app.post("/api/playlists/sync")
+async def sync_playlists(body: SyncPlaylistsReq, request: Request):
+    user = _require_user(request)
+    payload = {
+        "liked": (body.liked or [])[:300],
+        "playlists": (body.playlists or [])[:50],
+    }
+    now = time.time()
+    with _DB_LOCK:
+        conn = sqlite3.connect(str(ACCOUNTS_DB))
+        try:
+            conn.execute(
+                "INSERT INTO user_playlists (user_id, payload_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at",
+                (user["id"], json.dumps(payload), now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return {"ok": True, "syncedAt": now}
+
+
+@app.get("/api/friends/{friend_id}/playlists")
+async def friend_playlists(friend_id: str, request: Request):
+    user = _require_user(request)
+    with _DB_LOCK:
+        conn = sqlite3.connect(str(ACCOUNTS_DB))
+        try:
+            rel = conn.execute(
+                "SELECT 1 FROM friendships WHERE user_id = ? AND friend_id = ?", (user["id"], friend_id)
+            ).fetchone()
+            if not rel:
+                raise HTTPException(status_code=403, detail="Not friends with this user")
+            fuser = _db_user_row(conn, friend_id)
+            if not fuser:
+                raise HTTPException(status_code=404, detail="User not found")
+            if fuser["privacy"] == "private":
+                raise HTTPException(status_code=403, detail="Friend has set playlists to private")
+            cat = _extract_user_catalog(conn, friend_id)
+        finally:
+            conn.close()
+    return {"friend": fuser, "liked": cat["liked"], "playlists": cat["playlists"]}
+
+
+class RecordPlayReq(BaseModel):
+    videoId: str
+    title: str = ""
+    artist: str = ""
+
+
+@app.post("/api/history/play")
+async def record_play_event(body: RecordPlayReq, request: Request):
+    user = _get_current_user(request)
+    if not user or not body.videoId:
+        return {"ok": False, "ignored": True}
+    now = time.time()
+    with _DB_LOCK:
+        conn = sqlite3.connect(str(ACCOUNTS_DB))
+        try:
+            conn.execute(
+                "INSERT INTO play_events (user_id, video_id, title, artist, played_at) VALUES (?, ?, ?, ?, ?)",
+                (user["id"], body.videoId[:32], (body.title or "Track")[:160], (body.artist or "YouTube Music")[:140], now),
+            )
+            conn.execute(
+                "DELETE FROM play_events WHERE user_id = ? AND id NOT IN (SELECT id FROM play_events WHERE user_id = ? ORDER BY played_at DESC LIMIT 500)",
+                (user["id"], user["id"]),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return {"ok": True}
+
+
+class CreateBlendReq(BaseModel):
+    friend_ids: List[str]
+    name: Optional[str] = None
+    save: bool = True
+
+
+@app.post("/api/blend/create")
+async def create_blend(body: CreateBlendReq, request: Request):
+    user = _require_user(request)
+    fids = [str(x).strip() for x in (body.friend_ids or []) if str(x).strip() and str(x).strip() != user["id"]]
+    if not fids:
+        raise HTTPException(status_code=400, detail="Select at least one friend to blend with")
+
+    with _DB_LOCK:
+        conn = sqlite3.connect(str(ACCOUNTS_DB))
+        try:
+            my_cat = _extract_user_catalog(conn, user["id"])
+            allowed_ids = [user["id"]]
+            names = [user["name"]]
+            overlaps = []
+            for fid in fids[:5]:
+                rel = conn.execute("SELECT 1 FROM friendships WHERE user_id = ? AND friend_id = ?", (user["id"], fid)).fetchone()
+                if not rel:
+                    continue
+                fu = _db_user_row(conn, fid)
+                if not fu or fu["privacy"] == "private":
+                    continue
+                allowed_ids.append(fid)
+                names.append(fu["name"])
+                fcat = _extract_user_catalog(conn, fid)
+                overlaps.append({"friendId": fid, "friendName": fu["name"], **_compute_overlap_metrics(my_cat, fcat)})
+        finally:
+            conn.close()
+
+    if len(allowed_ids) < 2:
+        raise HTTPException(status_code=400, detail="No blendable friends found (check privacy settings)")
+
+    tracks = _build_blend_tracks(allowed_ids, limit=40)
+    blend_name = (body.name or "").strip() or ("Blend · " + " + ".join(names[:3]))
+    blend_pl = {
+        "id": "blend_" + uuid.uuid4().hex[:8],
+        "name": blend_name,
+        "source": "blend",
+        "tracks": tracks,
+    }
+    if body.save:
+        lib = _load_library()
+        lib["playlists"] = [p for p in lib["playlists"] if p.get("id") != blend_pl["id"]]
+        lib["playlists"].insert(0, blend_pl)
+        _save_library(lib)
+    return {"ok": True, "playlist": blend_pl, "overlaps": overlaps}
 
 
 # ----------------- Static Routes -----------------
