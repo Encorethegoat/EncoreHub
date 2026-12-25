@@ -1,15 +1,4 @@
-
-  // ---------------- v8.4 Latest-Wins Jam Skip Coalescer ----------------
-  let jamSkipGen = 0;
-  let jamLatestSeenGen = 0;
-  let jamSkipDebounceTimer = null;
-
-  function scheduleLatestWinsJamTrackChange(track, queueIndex, position = 0) {
-    jamSkipGen += 1;
-    const gen = jamSkipGen;
-    jamLatestSeenGen = Math.max(jamLatestSeenGen, gen);
-    if (jamSkipDebounceTimer) clearTimeout(jamSkipDebounceTimer);
-    jamSkipDebounceTimer = setTimeout(() => {
+(() => {
       jamSkipDebounceTimer = null;
       if (!jam.ws || jam.ws.readyState !== WebSocket.OPEN) return;
       if (gen < jamLatestSeenGen) return;
@@ -737,6 +726,15 @@
   // ---------------- Playback Engine (Dual <audio> Gapless + Disk-Cache + Auto yt-dlp Fallback) ----------------
   async function playIndex(idx, autoplay = true, skipJamEmit = false) {
     if (idx < 0 || idx >= state.queue.length) return;
+    if (!skipJamEmit && jam.connected && jam.syncLock) {
+      toast("Syncing room… wait a moment");
+      return;
+    }
+    const useStrictJamBarrier = !skipJamEmit && jam.connected && jam.participants.length > 1 && autoplay;
+    if (useStrictJamBarrier) {
+      autoplay = false;
+      setJamSyncLock(true, "Syncing laptops…");
+    }
     const reqId = ++playRequestId;
     clearStallWatchdog();
 
@@ -875,6 +873,10 @@
 
   function nextTrack() {
     if (!state.queue.length) return;
+    if (jam.connected && jam.syncLock) {
+      toast("Syncing room… please wait");
+      return;
+    }
     if (state.repeat === "one") {
       audio.currentTime = 0;
       audio.play().catch(() => {});
@@ -894,6 +896,10 @@
 
   function prevTrack() {
     if (!state.queue.length) return;
+    if (jam.connected && jam.syncLock) {
+      toast("Syncing room… please wait");
+      return;
+    }
     if (audio.currentTime > 3) {
       audio.currentTime = 0;
       return;
@@ -1161,7 +1167,57 @@
     driftTimer: null,
     statusMsg: "",
     quickResults: [],
+    syncLock: false,
+    syncLockTimer: null,
+    skipGen: 0,
+    latestSeenGen: 0,
   };
+
+  function setJamSyncLock(locked, reason = "") {
+    jam.syncLock = !!locked;
+    if (jam.syncLockTimer) {
+      clearTimeout(jam.syncLockTimer);
+      jam.syncLockTimer = null;
+    }
+    if (locked) {
+      jam.syncStatus = "buffering";
+      // Safety unlock after 4.5s in case a peer drops offline mid-barrier
+      jam.syncLockTimer = setTimeout(() => {
+        jam.syncLock = false;
+        jam.syncLockTimer = null;
+        updatePlayStateUI();
+        updateJamPill();
+      }, 4500);
+      if (reason) toast(reason);
+    }
+    updatePlayStateUI();
+    updateJamPill();
+  }
+
+  function isStaleJamGen(msg) {
+    const g = Number((msg && (msg.gen ?? msg.trackGen)) || 0);
+    if (!g) return false;
+    if (g < jam.latestSeenGen) return true;
+    jam.latestSeenGen = Math.max(jam.latestSeenGen, g);
+    return false;
+  }
+
+  function scheduleLatestWinsJamTrackChange(track, queueIndex, position = 0) {
+    if (!jam.connected || !jam.ws || jam.ws.readyState !== WebSocket.OPEN) return;
+    jam.skipGen += 1;
+    const gen = jam.skipGen;
+    jam.latestSeenGen = Math.max(jam.latestSeenGen, gen);
+    jamSend({
+      type: "track_change",
+      gen,
+      trackGen: gen,
+      track,
+      queueIndex,
+      position,
+      isPlaying: true,
+      originEvent: "t_" + Date.now(),
+    });
+  }
 
   function jamHttpBase() {
     let base = (jam.serverUrl || "https://bituplayer-ytmusic.onrender.com").trim().replace(/\/+$/, "");
@@ -1516,9 +1572,12 @@
         jam.participants = msg.participants || jam.participants;
         if (state.drawerMode === "jam" && jam.drawerTab === "room") renderJamDrawer();
       } else if (msg.type === "track_prepare") { if (isStaleJamGen(msg)) return;
-        // Buffering barrier: load audio immediately, reply client_ready once readyState >= 2
-        jam.syncStatus = "buffering";
-        updateJamPill();
+        // Strict sync barrier: pause immediately, load track, reply client_ready once readyState >= 2
+        setJamSyncLock(true);
+        audio.pause();
+        wantPlaying = false;
+        state.isPlaying = false;
+        updatePlayStateUI();
         if (msg.skipVotes) jam.skipVotes = msg.skipVotes;
         if (msg.participants) jam.participants = msg.participants;
         const tr = msg.track;
@@ -1534,7 +1593,7 @@
           await playIndex(state.index, false, true);
           audio.currentTime = Number(msg.position || 0);
           const pid = msg.prepareId;
-          const sendReady = () => jamSend({ type: "client_ready", prepareId: pid });
+          const sendReady = () => jamSend({ type: "client_ready", prepareId: pid, gen: msg.gen || 0 });
           if (audio.readyState >= 2) sendReady();
           else {
             const onR = () => { audio.removeEventListener("canplay", onR); sendReady(); };
@@ -1544,6 +1603,7 @@
         }
         if (state.drawerMode === "jam") renderJamDrawer();
       } else if (msg.type === "track_start") { if (isStaleJamGen(msg)) return;
+        setJamSyncLock(false);
         if (jam.startAtTimer) clearTimeout(jam.startAtTimer);
         jam.anchorPos = Number(msg.position || 0);
         jam.anchorServerTime = Number(msg.startAt || jamServerNow());
@@ -1680,7 +1740,7 @@
         jam.reconnecting = false;
         jam.code = "";
         jam.participants = [];
-        jam.syncStatus = "idle";
+        jam.syncLock = false; if (jam.syncLockTimer) { clearTimeout(jam.syncLockTimer); jam.syncLockTimer = null; } jam.syncStatus = "idle";
         updateJamPill();
         if (state.drawerMode === "jam") renderJamDrawer();
       }
@@ -1701,7 +1761,7 @@
     jam.connected = false;
     jam.code = "";
     jam.participants = [];
-    jam.syncStatus = "idle";
+    jam.syncLock = false; if (jam.syncLockTimer) { clearTimeout(jam.syncLockTimer); jam.syncLockTimer = null; } jam.syncStatus = "idle";
     audio.playbackRate = 1.0;
     updateJamPill();
     if (!silent) toast("Left Jam session");

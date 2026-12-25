@@ -2897,6 +2897,7 @@ async def _jam_emit_track_start(room: Dict[str, Any], prepare_id: str) -> None:
             "type": "track_start",
             "seq": seq,
             "prepareId": prepare_id,
+            "gen": prep.get("gen", 0),
             "videoId": vid,
             "position": target_pos,
             "isPlaying": is_playing,
@@ -2937,9 +2938,11 @@ async def _jam_begin_track_change(
     # Mark everyone buffering if preparing to play a track
     if slim and is_playing:
         prep_id = uuid.uuid4().hex[:8]
+        cur_gen = room_latest_gen.get(room["code"], 0)
         room["prepare"] = {
             "id": prep_id,
             "videoId": vid,
+            "gen": cur_gen,
             "readyIds": set(),
         }
         for c in room["clients"].values():
