@@ -1,3 +1,38 @@
+
+  // ---------------- v8.4 Latest-Wins Jam Skip Coalescer ----------------
+  let jamSkipGen = 0;
+  let jamLatestSeenGen = 0;
+  let jamSkipDebounceTimer = null;
+
+  function scheduleLatestWinsJamTrackChange(track, queueIndex, position = 0) {
+    jamSkipGen += 1;
+    const gen = jamSkipGen;
+    jamLatestSeenGen = Math.max(jamLatestSeenGen, gen);
+    if (jamSkipDebounceTimer) clearTimeout(jamSkipDebounceTimer);
+    jamSkipDebounceTimer = setTimeout(() => {
+      jamSkipDebounceTimer = null;
+      if (!jam.ws || jam.ws.readyState !== WebSocket.OPEN) return;
+      if (gen < jamLatestSeenGen) return;
+      jamSend({
+        type: "track_change",
+        gen,
+        trackGen: gen,
+        track,
+        queueIndex,
+        position,
+        isPlaying: !audio.paused,
+      });
+    }, 240);
+  }
+
+  function isStaleJamGen(msg) {
+    const g = Number((msg && (msg.gen ?? msg.trackGen)) || 0);
+    if (!g) return false;
+    if (g < jamLatestSeenGen) return true;
+    jamLatestSeenGen = Math.max(jamLatestSeenGen, g);
+    return false;
+  }
+
 (() => {
   const audioA = document.getElementById("audio-el-a");
   const audioB = document.getElementById("audio-el-b");
@@ -1267,14 +1302,7 @@
       jam.anchorPos = pos;
       jam.anchorServerTime = jamServerNow();
       jam.anchorPlaying = state.isPlaying;
-      jamSend({
-        type: "track_change",
-        track: currentTrack(),
-        queueIndex: state.index,
-        position: pos,
-        isPlaying: state.isPlaying,
-        originEvent: "t_" + Date.now(),
-      });
+      scheduleLatestWinsJamTrackChange(currentTrack(), state.index, pos);
     }
   }
 
@@ -1487,7 +1515,7 @@
       } else if (msg.type === "telemetry") {
         jam.participants = msg.participants || jam.participants;
         if (state.drawerMode === "jam" && jam.drawerTab === "room") renderJamDrawer();
-      } else if (msg.type === "track_prepare") {
+      } else if (msg.type === "track_prepare") { if (isStaleJamGen(msg)) return;
         // Buffering barrier: load audio immediately, reply client_ready once readyState >= 2
         jam.syncStatus = "buffering";
         updateJamPill();
@@ -1515,7 +1543,7 @@
           }
         }
         if (state.drawerMode === "jam") renderJamDrawer();
-      } else if (msg.type === "track_start") {
+      } else if (msg.type === "track_start") { if (isStaleJamGen(msg)) return;
         if (jam.startAtTimer) clearTimeout(jam.startAtTimer);
         jam.anchorPos = Number(msg.position || 0);
         jam.anchorServerTime = Number(msg.startAt || jamServerNow());
@@ -3141,26 +3169,108 @@
   }, 850);
 
 
+  function setGateStep(step) {
+    const loginPane = $("mp-step-login");
+    const userPane = $("mp-step-username");
+    const dot1 = $("mp-step-dot-1");
+    const dot2 = $("mp-step-dot-2");
+    if (!loginPane || !userPane) return;
+    const isUser = step === 2;
+    loginPane.classList.toggle("hidden", isUser);
+    userPane.classList.toggle("hidden", !isUser);
+    dot1?.classList.toggle("active", !isUser);
+    dot1?.classList.toggle("done", isUser);
+    dot2?.classList.toggle("active", isUser);
+    if (isUser) {
+      setTimeout(() => $("um-input")?.focus(), 40);
+    }
+  }
+
+  function renderGateGoogleButton() {
+    const slot = $("mp-gis-slot");
+    const hint = $("mp-gis-hint");
+    if (!slot) return;
+    if (!state.account.clientId) {
+      slot.innerHTML = "";
+      if (hint) {
+        hint.textContent = "Google Client ID not configured on this server yet. Set GOOGLE_CLIENT_ID in Render Environment to enable 1-click Google Sign-In, or continue as Guest below.";
+        hint.classList.remove("hidden");
+      }
+      return;
+    }
+    if (hint) hint.classList.add("hidden");
+    ensureGisScript().then((ok) => {
+      if (!ok) return;
+      slot.innerHTML = "";
+      window.google.accounts.id.initialize({
+        client_id: state.account.clientId,
+        callback: async (resp) => {
+          if (resp && resp.credential) {
+            try {
+              await signInWithGoogleToken(resp.credential);
+              const inp = $("um-input");
+              if (inp && !inp.value.trim() && state.account.user?.name) {
+                inp.value = state.account.user.name.split(" ")[0].slice(0, 24);
+              }
+              setGateStep(2);
+            } catch (e) {
+              toast(e.message || "Google sign-in failed");
+            }
+          }
+        },
+      });
+      window.google.accounts.id.renderButton(slot, {
+        theme: "filled_black",
+        size: "large",
+        shape: "pill",
+        width: 310,
+      });
+    });
+  }
+
   function openUsernameModal(force = false) {
     const saved = localStorage.getItem("bitu_jam_name") || "";
-    if (saved && !force) {
+    const onboarded = localStorage.getItem("bitu_onboarded") === "1";
+    if (saved && onboarded && !force) {
       jam.name = saved;
       return;
     }
     const modal = $("username-modal");
     const input = $("um-input");
     const submit = $("um-submit");
+    const guestBtn = $("mp-guest-btn");
+    const backBtn = $("mp-back-login");
     if (!modal || !input || !submit) return;
-    input.value = saved || "";
+
+    input.value = saved || (state.account.user?.name ? state.account.user.name.split(" ")[0] : "");
     modal.classList.remove("hidden");
-    setTimeout(() => input.focus(), 40);
+
+    if (force && saved) {
+      setGateStep(2);
+    } else if (state.account.authenticated) {
+      setGateStep(2);
+    } else {
+      setGateStep(1);
+      renderGateGoogleButton();
+    }
+
+    if (guestBtn) {
+      guestBtn.onclick = () => setGateStep(2);
+    }
+    if (backBtn) {
+      backBtn.onclick = () => {
+        setGateStep(1);
+        renderGateGoogleButton();
+      };
+    }
 
     const finish = () => {
       const val = (input.value || "").trim().slice(0, 24) || "Encore";
       jam.name = val;
       localStorage.setItem("bitu_jam_name", val);
+      localStorage.setItem("bitu_onboarded", "1");
       modal.classList.add("hidden");
-      toast(`Username set to ${val}`);
+      toast(`Welcome, ${val}`);
       if (state.drawerMode === "jam") renderJamDrawer();
     };
     submit.onclick = finish;

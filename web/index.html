@@ -399,15 +399,43 @@
   <audio id="audio-el-a" preload="auto"></audio>
   <audio id="audio-el-b" preload="auto"></audio>
 
-  <!-- First-Launch Username Pop-Up Modal -->
-  <div id="username-modal" class="username-modal hidden" role="dialog" aria-modal="true" aria-labelledby="um-title">
-    <div class="username-card">
-      <div class="um-kicker">BITUPLAYER · JAM IDENTITY</div>
-      <h2 id="um-title">Pick your username</h2>
-      <p class="um-sub">Used for Jam rooms, queue tags, mini-chat, and reactions. You can change it anytime.</p>
-      <input id="um-input" class="um-input" type="text" maxlength="24" placeholder="e.g. Encore" autocomplete="off" />
-      <div class="um-actions">
-        <button id="um-submit" class="dl-btn primary" style="flex:1;height:36px">Continue</button>
+  <!-- Music-Player-Style Onboarding Gate: Step 1 Login -> Step 2 Username -> Player -->
+  <div id="username-modal" class="mp-gate hidden" role="dialog" aria-modal="true" aria-labelledby="um-title">
+    <div class="mp-gate-card">
+      <div class="mp-gate-brand">
+        <img src="/assets/logo.png" alt="Bituplayer" class="mp-gate-logo" />
+        <div>
+          <div class="mp-gate-kicker">BITUPLAYER · v8.3</div>
+          <div class="mp-gate-brandname">Your Music, Synced.</div>
+        </div>
+      </div>
+
+      <!-- Step indicator dots -->
+      <div class="mp-steps">
+        <div class="mp-step active" id="mp-step-dot-1"><span>1</span> Login</div>
+        <div class="mp-step-line"></div>
+        <div class="mp-step" id="mp-step-dot-2"><span>2</span> Username</div>
+      </div>
+
+      <!-- Step 1: Easy Google Login (or Guest) -->
+      <div id="mp-step-login" class="mp-step-pane">
+        <h2 id="um-title">Sign in to Bituplayer</h2>
+        <p class="mp-gate-sub">Save friends, sync playlists, build Blends, and see your taste overlap %.</p>
+        <div id="mp-gis-slot" class="mp-gis-slot"></div>
+        <div id="mp-gis-hint" class="mp-gis-hint hidden"></div>
+        <div class="mp-divider"><span>or</span></div>
+        <button id="mp-guest-btn" class="mp-btn-secondary" type="button">Continue as Guest (Jam only)</button>
+      </div>
+
+      <!-- Step 2: Username Setup (pre-filled from Google name if signed in) -->
+      <div id="mp-step-username" class="mp-step-pane hidden">
+        <h2>Pick your username</h2>
+        <p class="mp-gate-sub">Shown in Jam rooms, queue tags, Blends, and mini-chat. You can edit it anytime.</p>
+        <input id="um-input" class="um-input" type="text" maxlength="24" placeholder="e.g. Encore" autocomplete="off" />
+        <div class="mp-step-actions">
+          <button id="mp-back-login" class="mp-btn-ghost" type="button">Back</button>
+          <button id="um-submit" class="mp-btn-primary" type="button">Start Listening</button>
+        </div>
       </div>
     </div>
   </div>

@@ -1,26 +1,24 @@
 @echo off
-title Bituplayer - Windows EXE Builder
+title Build Bituplayer_YTMusic.exe (v8.4)
 cd /d "%~dp0"
-set "PY_CMD="
-where py >nul 2>&1 && (py -3 --version >nul 2>&1 && set "PY_CMD=py -3")
-if not defined PY_CMD (where python >nul 2>&1 && (python --version >nul 2>&1 && set "PY_CMD=python"))
-if not defined PY_CMD (
-    echo [!] Python 3 not found.
-    pause
-    exit /b 1
-)
-%PY_CMD% -m pip install --upgrade -r "%~dp0backend\requirements.txt" pyinstaller certifi
-%PY_CMD% -m pip install pywebview >nul 2>&1
-%PY_CMD% -m PyInstaller --noconfirm --clean --onefile --noconsole --name "Bituplayer_YTMusic" ^
-  --icon "%~dp0assets\charmander.ico" ^
-  --add-data "%~dp0web;web" --add-data "%~dp0assets;assets" --collect-data certifi --collect-data ytmusicapi ^
-  --hidden-import uvicorn.logging --hidden-import uvicorn.loops --hidden-import uvicorn.loops.auto ^
-  --hidden-import uvicorn.protocols --hidden-import uvicorn.protocols.http --hidden-import uvicorn.protocols.http.auto ^
-  --hidden-import uvicorn.protocols.websockets --hidden-import uvicorn.protocols.websockets.auto ^
-  --hidden-import uvicorn.lifespan --hidden-import uvicorn.lifespan.on ^
-  --hidden-import backend.server --collect-submodules yt_dlp --collect-submodules ytmusicapi "%~dp0desktop_app.py"
-if exist "%~dp0dist\Bituplayer_YTMusic.exe" (
-    copy /Y "%~dp0dist\Bituplayer_YTMusic.exe" "%~dp0Bituplayer_YTMusic.exe" >nul
-    echo [OK] Bituplayer_YTMusic.exe is ready!
+
+echo [*] Installing/updating dependencies + PyInstaller...
+python -m pip install --upgrade pip
+python -m pip install -r backend\requirements.txt pywebview pyinstaller certifi
+
+echo [*] Cleaning previous build/dist...
+if exist build rmdir /s /q build
+if exist dist rmdir /s /q dist
+
+echo [*] Compiling Bituplayer_YTMusic.exe (with web + assets bundled)...
+python -m PyInstaller --noconfirm --clean Bituplayer_YTMusic.spec
+
+if exist "dist\Bituplayer_YTMusic.exe" (
+    copy /y "dist\Bituplayer_YTMusic.exe" "Bituplayer_YTMusic.exe" >nul
+    echo.
+    echo [OK] Build complete! Launch Bituplayer_YTMusic.exe in this folder.
+) else (
+    echo.
+    echo [ERROR] Build failed. Check the output above.
 )
 pause

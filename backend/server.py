@@ -67,6 +67,8 @@ IS_CLOUD = bool(
 )
 
 app = FastAPI(title="Bituplayer — Pure YouTube Music + Ad Blocker + Local Downloads")
+room_latest_gen: Dict[str, int] = {}
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -75,8 +77,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-if (WEB_DIR / "assets").exists():
-    app.mount("/assets", StaticFiles(directory=str(WEB_DIR / "assets")), name="assets")
+ASSETS_DIR = (WEB_DIR / "assets") if (WEB_DIR / "assets").exists() else (BASE_DIR / "assets")
+if ASSETS_DIR.exists():
+    app.mount("/assets", StaticFiles(directory=str(ASSETS_DIR)), name="assets")
 
 # Singletons & Caches
 _ytm_client: Optional[Any] = None
@@ -1562,6 +1565,8 @@ async def google_auth_config():
         "enabled": bool(GOOGLE_CLIENT_ID),
         "clientId": GOOGLE_CLIENT_ID,
         "jwtLibrary": _pyjwt is not None,
+        "build": "v8.2-auth-fresh",
+        "dbPath": str(ACCOUNTS_DB),
     }
 
 
@@ -1943,7 +1948,7 @@ async def proxy_thumb(url: str = "", vid: str = ""):
             except Exception:
                 continue
 
-    logo_path = WEB_DIR / "assets" / "logo.png"
+    logo_path = ASSETS_DIR / "logo.png"
     if logo_path.exists():
         return FileResponse(str(logo_path), media_type="image/png")
     raise HTTPException(status_code=404, detail="Thumbnail unavailable")
@@ -3361,6 +3366,16 @@ async def jam_websocket(
             msg = await websocket.receive_json()
             mtype = msg.get("type")
             now = time.time()
+            if mtype in ("track_change", "client_ready"):
+                incoming_gen = int(msg.get("gen") or msg.get("trackGen") or 0)
+                cur_gen = room_latest_gen.get(code, 0)
+                if mtype == "track_change":
+                    if incoming_gen <= cur_gen:
+                        incoming_gen = cur_gen + 1
+                        msg["gen"] = incoming_gen
+                    room_latest_gen[code] = incoming_gen
+                elif incoming_gen and incoming_gen < cur_gen:
+                    continue
 
             if mtype == "ping":
                 await websocket.send_json({

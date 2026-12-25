@@ -1,6 +1,12 @@
 (() => {
   const audio = document.getElementById("m-audio");
   const $ = (id) => document.getElementById(id);
+  function acctHeaders(extra = {}) {
+    const tok = localStorage.getItem("bitu_acct_token") || "";
+    const h = Object.assign({ "Content-Type": "application/json" }, extra);
+    if (tok) h["Authorization"] = `Bearer ${tok}`;
+    return h;
+  }
 
   const st = {
     queue: [],
@@ -353,7 +359,7 @@
   // ---------------- Library & Downloads ----------------
   async function refreshLibAndDownloads() {
     try {
-      const [lr, dr] = await Promise.all([fetch("/api/library"), fetch("/api/downloads")]);
+      const [lr, dr] = await Promise.all([fetch("/api/library", { headers: acctHeaders() }), fetch("/api/downloads")]);
       st.library = await lr.json();
       const dd = await dr.json();
       st.downloads = dd.downloads || [];

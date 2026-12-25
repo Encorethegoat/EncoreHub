@@ -9,3 +9,8 @@ Pure YouTube Music desktop player with **Jamming v2**, **Ad Blocker**, **Sponsor
 - **3 Room Modes (Default: `DJ Queue`):** `Open`, `DJ Queue` (host controls playback, everyone adds tracks + vote-to-skip), and `Broadcast`.
 - **Fair Mix + QR Invite + Ephemeral Chat:** Interleaves queued songs round-robin across listeners while still spacing artists, generates crisp inline QR codes (`/api/jam/qr`) pointing to `/mobile?jam=CODE`, and includes a 30-message ephemeral mini-chat + floating reactions.
 - **Auto-Reconnect & Render Resilience:** Exponential backoff reconnect (`1s → 8s`), 5-minute empty-room grace period, host self-healing `restore`, and `Waking relay server…` status during Render free-tier cold starts.
+
+
+## v8.2 Auth Fresh Build
+- Includes `/api/auth/config`, `/api/auth/google`, `/api/me`, friends, blends, and overlap %.
+- Set `GOOGLE_CLIENT_ID` and `AUTH_JWT_SECRET` in Render Environment.
