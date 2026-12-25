@@ -1,28 +1,4 @@
 (() => {
-      jamSkipDebounceTimer = null;
-      if (!jam.ws || jam.ws.readyState !== WebSocket.OPEN) return;
-      if (gen < jamLatestSeenGen) return;
-      jamSend({
-        type: "track_change",
-        gen,
-        trackGen: gen,
-        track,
-        queueIndex,
-        position,
-        isPlaying: !audio.paused,
-      });
-    }, 240);
-  }
-
-  function isStaleJamGen(msg) {
-    const g = Number((msg && (msg.gen ?? msg.trackGen)) || 0);
-    if (!g) return false;
-    if (g < jamLatestSeenGen) return true;
-    jamLatestSeenGen = Math.max(jamLatestSeenGen, g);
-    return false;
-  }
-
-(() => {
   const audioA = document.getElementById("audio-el-a");
   const audioB = document.getElementById("audio-el-b");
   let audio = audioA;
