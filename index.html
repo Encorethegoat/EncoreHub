@@ -1,0 +1,777 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EncoreHUB — Encoremusic &amp; Movies</title>
+  <link rel="icon" type="image/png" href="assets/logo.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700&family=Playfair+Display:ital,wght@0,600;0,700;1,600&family=Silkscreen:wght@400;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+
+  <link rel="stylesheet" href="css/shell.css" />
+  <link rel="stylesheet" href="css/movies.css" />
+  <link rel="stylesheet" href="css/music.css" />
+  <link rel="stylesheet" href="css/ytm-skin.css" />
+  <link rel="stylesheet" href="css/stages.css" />
+
+  <script src="js/servers.js"></script>
+  <script src="https://67movies.homes/server.js" async></script>
+</head>
+<body data-workspace="music" data-font="spotify" style="background:#0A0A0D;">
+
+  <!-- ==================== UNIFIED LEFT NAVIGATION RAIL ==================== -->
+  <aside class="sidebar" id="sidebar">
+    <button class="brand-logo" id="brandBtn" title="EncoreHUB">
+      <img src="assets/logo.png" alt="EncoreHUB" class="brand-logo-img" />
+    </button>
+
+    <div class="workspace-switch" id="workspaceSwitch" role="tablist">
+      <button class="ws-btn active" id="wsMusicBtn" data-ws="music" title="Encoremusic Skin (YouTube Music Engine)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+        <span>Music</span>
+      </button>
+      <button class="ws-btn" id="wsMoviesBtn" data-ws="movies" title="Movies &amp; TV">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2.5"/><line x1="7" y1="4" x2="7" y2="20"/><line x1="17" y1="4" x2="17" y2="20"/><line x1="2" y1="12" x2="22" y2="12"/></svg>
+        <span>Movies</span>
+      </button>
+    </div>
+
+    <div class="rail-divider"></div>
+
+    <!-- MUSIC Context Navigation -->
+    <nav class="rail-nav" id="musicRailNav">
+      <button class="rail-btn active" data-mtab="discover" title="Home / Discover">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6h-5v6H4a1 1 0 0 1-1-1z"/></svg>
+      </button>
+      <button class="rail-btn" data-mtab="nowplaying" title="Now Playing (Vinyl &amp; Sleeve)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>
+      </button>
+      <button class="rail-btn" data-open-stage="ambient" title="Stage Themes: Ambient / Study / Deck">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+      </button>
+      <button class="rail-btn" data-mtab="library" title="YouTube Music Library &amp; Liked Songs">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+      </button>
+      <button class="rail-btn" data-mtab="lyrics" title="Synced Lyrics &amp; 1080x1350 Share Studio">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16"/><path d="M4 12h12"/><path d="M4 18h8"/><circle cx="18" cy="17" r="2.5"/><path d="M20.5 17v-5"/></svg>
+      </button>
+      <button class="rail-btn" data-mtab="jam" title="Cross-Platform Jam Rooms">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+      </button>
+      <button class="rail-btn" data-mtab="stats" title="Wrapped Listening Stats">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+      </button>
+      <button class="rail-btn" data-mtab="widgets" title="7 Desktop Mini-Widgets (Pop-Out Always on Top)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="8" y1="20" x2="16" y2="20"/><line x1="12" y1="16" x2="12" y2="20"/></svg>
+      </button>
+    </nav>
+
+    <!-- MOVIES Context Navigation -->
+    <nav class="rail-nav" id="moviesRailNav" style="display:none;">
+      <button class="rail-btn" data-action="search" title="Search Movies &amp; TV (/)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      </button>
+      <button class="rail-btn active" data-tab="home" title="Home">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6h-5v6H4a1 1 0 0 1-1-1z"/></svg>
+      </button>
+      <button class="rail-btn" data-tab="discover" title="Discover by Genre">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
+      </button>
+      <button class="rail-btn" data-tab="movie" title="Popular Movies">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><polygon points="10 9 15 12 10 15 10 9"/></svg>
+      </button>
+      <button class="rail-btn" data-tab="tv" title="Popular TV Shows">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><polyline points="17 2 12 7 7 2"/></svg>
+      </button>
+      <button class="rail-btn" data-tab="watchlist" title="Watchlist Library">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+      </button>
+      <button class="rail-btn shield-relaxed" data-action="shield" id="railShieldBtn" title="Movie Shield">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+      </button>
+    </nav>
+
+    <div class="rail-bottom">
+      <button class="rail-btn" id="lightModeBtn" title="Toggle Music Warm Light / Dark Mode">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      </button>
+      <button class="rail-btn" id="settingsBtn" title="Settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      </button>
+    </div>
+  </aside>
+
+  <!-- ==================== WORKSPACE 1: CUSTOM ENCOREMUSIC SKIN OVER YT MUSIC WEBVIEW ==================== -->
+  <div class="workspace workspace-music active" id="musicWorkspace">
+    <div class="music-ambient-glow" id="musicAmbientGlow"></div>
+
+    <!-- Top Skin Bar -->
+    <div class="music-topbar">
+      <div class="music-top-left">
+        <span class="brand-wordmark">Encore<span>music</span></span>
+        <span class="jam-pill-mini" id="topJamPill" style="display:none;">JAM</span>
+        <button class="theme-chip" id="topJamResyncBtn" style="display:none;" title="Force Re-Sync with Jammer now">↻ SYNC</button>
+      </div>
+
+      <div class="music-search-wrap">
+        <svg class="m-search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input id="musicSearchInput" type="text" placeholder="Search YouTube Music directly... (Ctrl+K)" autocomplete="off" />
+        <button class="search-clear" id="musicSearchClear" title="Clear">×</button>
+      </div>
+
+      <div class="stage-launch-pills">
+        <button class="theme-chip" data-open-stage="study">STUDY</button>
+        <button class="theme-chip" data-open-stage="ambient">AMBIENT</button>
+        <button class="theme-chip" data-open-stage="deck">DECK</button>
+        <button class="theme-chip font-chip" id="musicFontBtn">AA · SPO</button>
+
+      </div>
+    </div>
+
+    <!-- Custom Encoremusic Views Layered Over YouTube Music -->
+    <div class="music-views" id="musicViews">
+
+      <!-- 1. DISCOVER / HOME VIEW -->
+      <section class="mview active" id="mview-discover">
+        <div class="m-greeting-row">
+          <div>
+            <div class="m-greeting-kicker" id="musicGreeting">GOOD EVENING</div>
+            <h1 class="m-greeting-title">What are we spinning?</h1>
+          </div>
+          <div class="m-recent-searches" id="musicRecentSearches"></div>
+        </div>
+
+        <div class="m-quick-chips" id="musicQuickChips"></div>
+
+        <!-- Instant Search Results -->
+        <div id="musicSearchResultsWrap" style="display:none;">
+          <div class="m-sec-head">
+            <h2 id="musicSearchHeading">Search Results</h2>
+            <button class="link-btn" id="musicCloseSearchBtn">Back to Home</button>
+          </div>
+          <div class="m-track-list" id="musicSearchList"></div>
+        </div>
+
+        <!-- Personalized Home Feed -->
+        <div id="musicDiscoverContent">
+          <div class="m-section" id="mJumpBackSec" style="display:none;">
+            <div class="m-sec-head"><h2>Jump Back In</h2></div>
+            <div class="m-h-shelf" id="mJumpBackShelf"></div>
+          </div>
+
+          <div class="m-section">
+            <div class="m-sec-head">
+              <h2>Quick Picks</h2>
+              <button class="link-btn" id="mRefreshHomeBtn">↻ Sync YT Home</button>
+            </div>
+            <div class="m-quick-grid" id="mQuickPicksGrid"></div>
+          </div>
+
+          <div class="m-section">
+            <div class="m-sec-head"><h2 id="mCuratedHeading">Curated For You</h2></div>
+            <div class="m-h-shelf" id="mCuratedShelf"></div>
+          </div>
+
+          <div class="m-section">
+            <div class="m-sec-head">
+              <h2>Top Tracks</h2>
+              <button class="btn-ghost btn-sm" id="mPlayAllTopBtn">Play First</button>
+            </div>
+            <div class="m-track-list" id="mTopTracksList"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. NOW PLAYING VIEW (Vinyl + Tilted Sleeve + 42-Bar Waveform) -->
+      <section class="mview" id="mview-nowplaying">
+        <div class="np-layout">
+          <div class="np-stage-col">
+            <div class="np-vinyl-stage" id="npVinylStage">
+              <div class="np-vinyl-disc" id="npVinylDisc">
+                <div class="np-vinyl-grooves"></div>
+                <div class="np-vinyl-label" id="npVinylLabel">
+                  <img id="npVinylLabelImg" src="assets/logo.png" alt="" />
+                  <div class="np-vinyl-spindle"></div>
+                </div>
+              </div>
+              <div class="np-sleeve" id="npSleeve">
+                <img id="npSleeveImg" src="assets/logo.png" alt="Album Cover" />
+              </div>
+            </div>
+          </div>
+
+          <div class="np-info-col">
+            <div class="np-meta-top">
+              <span class="np-source-pill" id="npSourcePill">INNERTUBE · FULL AUDIO</span>
+              <div class="np-stage-shortcuts">
+                <button class="theme-chip" data-open-stage="study">STUDY</button>
+                <button class="theme-chip" data-open-stage="ambient">AMBIENT</button>
+                <button class="theme-chip" data-open-stage="deck">DECK</button>
+              </div>
+            </div>
+
+            <h1 class="np-title" id="npTitle">Pick a Track</h1>
+            <div class="np-artist" id="npArtist">Direct 5-client Innertube + Edge WebView2 native audio</div>
+
+            <div class="waveform-box">
+              <div class="waveform-bars" id="npWaveformBars" role="slider" aria-label="Seek Track" tabindex="0"></div>
+              <div class="waveform-times">
+                <span class="tnum" id="npElapsed">0:00</span>
+                <span class="tnum" id="npRemaining">-0:00</span>
+              </div>
+            </div>
+
+            <div class="np-transport">
+              <button class="m-icon-btn" id="npLyricsBtn" title="Synced Lyrics &amp; Share Studio">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 6h16M4 12h12M4 18h8"/></svg>
+              </button>
+              <button class="m-icon-btn" id="npPrevBtn" title="Previous">
+                <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="19,20 9,12 19,4"/><rect x="5" y="4" width="2.4" height="16" rx="1"/></svg>
+              </button>
+              <button class="np-play-main" id="npPlayBtn" title="Play / Pause">
+                <svg id="npPlayIcon" viewBox="0 0 24 24" fill="currentColor"><polygon points="7,4 20,12 7,20"/></svg>
+              </button>
+              <button class="m-icon-btn" id="npNextBtn" title="Next">
+                <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="5,4 15,12 5,20"/><rect x="16.6" y="4" width="2.4" height="16" rx="1"/></svg>
+              </button>
+              <button class="m-icon-btn" id="npJamBtn" title="Jam Room">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/></svg>
+              </button>
+            </div>
+
+            <div class="np-utils">
+              <button class="util-pill" id="npFavBtn" title="Like on YouTube Music">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 0 0 0-7.78z"/></svg>
+                <span>Like</span>
+              </button>
+              <button class="util-pill tnum" id="npSpeedBtn" title="Playback Speed">1.0x</button>
+              <button class="util-pill tnum" id="npSleepBtn" title="Sleep Timer">Sleep: Off</button>
+              <button class="util-pill" id="npDownloadBtn" title="Save Full Track Offline"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>Offline</span></button>
+            </div>
+
+            <div class="np-queue-box">
+              <div class="np-queue-head">
+                <span>UP NEXT QUEUE</span>
+                <span class="tnum" id="npQueueCount">0 tracks</span>
+              </div>
+              <div class="np-queue-list" id="npQueueList"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. LIKED SONGS & OFFLINE CACHE LIBRARY -->
+      <section class="mview" id="mview-library">
+        <div class="lib-signed-head">
+          <div>
+            <h2>Your Library &amp; Offline Cache</h2>
+            <p class="m-muted" id="libSubtitle">Liked songs &amp; full-length tracks saved offline</p>
+          </div>
+          <div class="lib-tabs">
+            <button class="lib-tab-btn active" data-libtab="offline">Offline Cached (<span class="tnum" id="libOfflineCount">0</span>)</button>
+            <button class="lib-tab-btn" data-libtab="liked">Liked Songs (<span class="tnum" id="libLikedCount">0</span>)</button>
+            <button class="lib-tab-btn active" id="libAutoSaveBtn" title="Automatically cache played tracks offline">Auto-Save: ON</button>
+            <button class="btn-ghost btn-sm" id="libRefreshBtn">↻ Refresh</button>
+          </div>
+        </div>
+        <div class="storage-card" id="libStorageCard">
+          <div class="storage-head">
+            <span>Offline Audio Storage</span>
+            <span class="tnum" id="libStorageText">0.0 MB / 2048 MB</span>
+          </div>
+          <div class="storage-bar"><div class="storage-fill" id="libStorageFill" style="width:0%"></div></div>
+        </div>
+        <div class="m-track-list" id="libTracksList">
+          <div class="empty-state">Click Offline on any playing song to save it here for instant zero-internet playback.</div>
+        </div>
+      </section>
+
+      <!-- 4. SYNCED LYRICS & 1080x1350 PNG SHARE STUDIO -->
+      <section class="mview" id="mview-lyrics">
+        <div class="lyrics-topbar">
+          <div>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <h2 id="lrcTrackTitle">Synced Lyrics</h2>
+              <span class="lrc-source-badge" id="lrcSourceBadge" style="display:none;">LRCLIB · SYNCED</span>
+            </div>
+            <p class="m-muted" id="lrcTrackArtist">Play a song to load live synced lyrics</p>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div class="lrc-offset-ctrl" title="Nudge lyric timing earlier or later">
+              <button class="lrc-off-btn" id="lrcOffMinus">−0.5s</button>
+              <span class="tnum" id="lrcOffVal">0.0s</span>
+              <button class="lrc-off-btn" id="lrcOffPlus">+0.5s</button>
+            </div>
+            <button class="btn-ghost btn-sm" id="lrcNextSourceBtn" title="Try next third-party lyrics provider">Next Source ↻</button>
+            <div class="lyrics-mode-tabs">
+              <button class="lrc-tab active" data-lrcmode="follow">Follow Mode</button>
+              <button class="lrc-tab" data-lrcmode="share">Share Card Studio</button>
+            </div>
+          </div>
+        </div>
+        <div class="lyrics-follow-pane" id="lyricsFollowPane">
+          <div class="lyrics-scroll" id="lyricsFollowList"><div class="empty-state">No track playing yet.</div></div>
+        </div>
+        <div class="lyrics-share-pane" id="lyricsSharePane" style="display:none;">
+          <div class="share-select-col">
+            <div class="share-hint">Select up to <strong>5 lines</strong> (<span class="tnum" id="shareSelCount">0</span>/5)</div>
+            <div class="share-lines-list" id="shareLinesList"></div>
+          </div>
+          <div class="share-preview-col">
+            <div class="share-themes-bar">
+              <button class="share-theme-btn active" data-stheme="album">Album Color</button>
+              <button class="share-theme-btn" data-stheme="dark">Dark Card</button>
+              <button class="share-theme-btn" data-stheme="cream">Warm Cream</button>
+            </div>
+            <div class="share-canvas-wrap"><canvas id="shareCardCanvas" width="1080" height="1350"></canvas></div>
+            <div class="share-actions">
+              <button class="btn-ghost btn-sm" id="shareCopyBtn">Copy PNG</button>
+              <button class="btn-play btn-sm" id="shareDownloadBtn">Download 1080×1350 PNG</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. CROSS-PLATFORM JAM ROOMS -->
+      <section class="mview" id="mview-jam">
+        <div class="jam-grid">
+          <div class="jam-panel" id="jamMainCard">
+            <span class="jam-role-badge lobby" id="jamRoleBadge">LOBBY</span>
+            <h2 style="margin-top:8px;">Cross-Platform Jam Room</h2>
+            <p class="m-muted">1:1 live sync driven directly by YouTube Music playback across PC &amp; Android.</p>
+            <div class="jam-field">
+              <label for="jamNameInput">Display Name</label>
+              <input id="jamNameInput" type="text" placeholder="Encore" />
+            </div>
+            <div id="jamLobbyControls">
+              <button class="btn-jam-create" id="jamCreateBtn">CREATE JAM ROOM</button>
+              <div class="jam-join-row">
+                <input id="jamCodeInput" type="text" maxlength="8" placeholder="6-CHAR CODE" />
+                <button class="btn-ghost" id="jamJoinBtn">JOIN</button>
+              </div>
+            </div>
+            <div id="jamActiveControls" style="display:none;">
+              <div class="jam-code-display">
+                <div><div class="jam-code-label">ROOM CODE</div><div class="jam-code-val tnum" id="jamActiveCode">------</div></div>
+                <button class="btn-ghost btn-sm" id="jamCopyCodeBtn">Copy Code</button>
+              </div>
+              <div class="jam-ctrl-row">
+                <button class="btn-ghost btn-sm" id="jamModeToggleBtn">Mode: Host-Only</button>
+                <button class="btn-ghost btn-sm" id="jamResyncBtn">Force Re-Sync</button>
+                <button class="btn-danger btn-sm" id="jamLeaveBtn">Leave Room</button>
+              </div>
+            </div>
+          </div>
+          <div class="jam-panel">
+            <h3>Room Members (<span class="tnum" id="jamMemberCount">0</span>)</h3>
+            <div class="jam-members-list" id="jamMembersList"><div class="empty-state">Create or join a room to listen together.</div></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. ACCOUNT-GATED WRAPPED LISTENING STATS -->
+      <section class="mview" id="mview-stats">
+        <div class="stats-gate" id="statsGate">
+          <div class="stats-gate-card">
+            <img src="assets/logo.png" alt="Encoremusic" class="stats-gate-logo" />
+            <h2>Unlock Your Encoremusic Wrapped</h2>
+            <p class="m-muted">Track total minutes listened, top artists, and most played songs locally per profile.</p>
+            <input id="statsProfileName" type="text" placeholder="Display Name (e.g. Encore)" />
+            <input id="statsProfileEmail" type="email" placeholder="Email (optional)" />
+            <button class="btn-play" id="statsSignInBtn">Continue &amp; Unlock Stats</button>
+          </div>
+        </div>
+        <div class="stats-dashboard" id="statsDashboard" style="display:none;">
+          <div class="stats-header">
+            <div><div class="m-greeting-kicker">ENCOREMUSIC WRAPPED</div><h1 id="statsUserHeading">Listening Stats</h1></div>
+            <div style="display:flex;gap:8px;">
+              <button class="btn-ghost btn-sm" id="statsResetBtn">Reset Stats</button>
+              <button class="btn-ghost btn-sm" id="statsSignOutBtn">Switch Account</button>
+            </div>
+          </div>
+          <div class="stats-kpi-grid">
+            <div class="kpi-card"><div class="kpi-label">TOTAL MINUTES LISTENED</div><div class="kpi-val tnum" id="statTotalMins">0</div></div>
+            <div class="kpi-card"><div class="kpi-label">TOTAL STREAMS</div><div class="kpi-val tnum" id="statTotalStreams">0</div></div>
+            <div class="kpi-card kpi-highlight"><div class="kpi-label">TOP ARTIST</div><div class="kpi-val" id="statTopArtistName">—</div><div class="kpi-sub tnum" id="statTopArtistMins">0 mins</div></div>
+          </div>
+          <div class="stats-cols">
+            <div class="stats-panel"><h3>Top Artists</h3><div class="top-artists-list" id="statTopArtistsList"></div></div>
+            <div class="stats-panel"><h3>Most Listened Songs</h3><div class="top-songs-list" id="statTopSongsList"></div></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7. DESKTOP MINI-WIDGETS GALLERY (Exact 7 APK Widgets — Frameless Always-on-Top Pop-Outs) -->
+      <section class="mview" id="mview-widgets">
+        <div class="m-sec-head">
+          <div>
+            <h2>Desktop Mini-Widgets (7 APK Styles)</h2>
+            <p class="m-muted" style="margin-top:4px;">Click Pop Out on any widget to float it on your Windows desktop, always on top and synced live with Encoremusic.</p>
+          </div>
+        </div>
+        <div class="widgets-gallery" id="widgetsGallery"></div>
+      </section>
+    </div>
+  </div>
+
+  <!-- ==================== WORKSPACE 2: ENCOREHUB MOVIES & TV ==================== -->
+  <div class="workspace workspace-movies" id="moviesWorkspace">
+    <div class="stage-backdrop" id="stageBackdrop"></div>
+    <div class="stage-vignette"></div>
+
+    <div class="floating-search" id="floatingSearch">
+      <div class="search-inner">
+        <span class="brand-wordmark">Encore<span>HUB</span> <small class="ws-tag">MOVIES</small></span>
+        <div class="search-box">
+          <input id="searchInput" type="text" placeholder="Search movies &amp; TV shows... (Press /)" autocomplete="off" />
+          <button class="search-clear" id="searchClear" title="Clear">×</button>
+        </div>
+        <div class="shield-badge relaxed" id="shieldStatusBadge">
+          <span class="dot"></span> Shield: Native
+        </div>
+      </div>
+    </div>
+
+    <section class="hero" id="hero">
+      <h1 class="hero-title" id="heroTitle">EncoreHUB</h1>
+      <div class="hero-meta" id="heroMeta"></div>
+      <p class="hero-desc" id="heroOverview"></p>
+      <div class="hero-cast" id="heroCast"></div>
+      <div class="hero-actions">
+        <button class="btn-play" id="heroPlayBtn">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>
+          <span>Play</span>
+        </button>
+        <button class="btn-ghost" id="heroWatchlistBtn">+ Library</button>
+      </div>
+    </section>
+
+    <div class="filter-bar" id="filterBar" style="display:none;">
+      <select id="discoverType"><option value="movie">Movies</option><option value="tv">TV Shows</option></select>
+      <select id="discoverGenre">
+        <option value="">All Genres</option><option value="Action">Action</option><option value="Adventure">Adventure</option>
+        <option value="Animation">Animation</option><option value="Comedy">Comedy</option><option value="Crime">Crime</option>
+        <option value="Documentary">Documentary</option><option value="Drama">Drama</option><option value="Fantasy">Fantasy</option>
+        <option value="Horror">Horror</option><option value="Mystery">Mystery</option><option value="Romance">Romance</option>
+        <option value="Sci-Fi">Sci-Fi</option><option value="Thriller">Thriller</option>
+      </select>
+    </div>
+
+    <main id="appMain"></main>
+  </div>
+
+  <!-- ==================== PERSISTENT DOCKED MINI-PLAYER BAR ==================== -->
+  <div class="mini-player" id="miniPlayer" style="display:none;">
+    <div class="mini-progress-track" id="miniProgressTrack"><div class="mini-progress-fill" id="miniProgressFill"></div></div>
+    <div class="mini-inner">
+      <div class="mini-track" id="miniTrackClick" title="Open Now Playing">
+        <img class="mini-art" id="miniArt" src="assets/logo.png" alt="" />
+        <div class="mini-meta">
+          <div class="mini-title" id="miniTitle">Not Playing</div>
+          <div class="mini-artist" id="miniArtist">—</div>
+        </div>
+      </div>
+      <div class="mini-controls">
+        <button class="m-icon-btn sm" id="miniPrevBtn" title="Previous"><svg viewBox="0 0 24 24" fill="currentColor"><polygon points="19,20 9,12 19,4"/><rect x="5" y="4" width="2.4" height="16" rx="1"/></svg></button>
+        <button class="mini-play-btn" id="miniPlayBtn" title="Play / Pause"><svg id="miniPlayIcon" viewBox="0 0 24 24" fill="currentColor"><polygon points="7,4 20,12 7,20"/></svg></button>
+        <button class="m-icon-btn sm" id="miniNextBtn" title="Next"><svg viewBox="0 0 24 24" fill="currentColor"><polygon points="5,4 15,12 5,20"/><rect x="16.6" y="4" width="2.4" height="16" rx="1"/></svg></button>
+      </div>
+      <div class="mini-right">
+        <span class="mini-time tnum" id="miniTime">0:00 / 0:00</span>
+        <button class="mini-stage-btn" data-open-stage="ambient">STAGE</button>
+        <div class="mini-vol-wrap">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+          <input id="miniVolume" type="range" min="0" max="1" step="0.01" value="0.9" aria-label="Volume" />
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== FULLSCREEN MUSIC STAGE OVERLAY (STUDY / AMBIENT / DECK) ==================== -->
+  <div class="stage-overlay" id="musicStageOverlay" data-stage="ambient" style="display:none;">
+    <div class="stage-scene scene-ambient" id="sceneAmbient">
+      <div class="amb-top-pills">
+        <button class="st-pill" data-stage-switch="study">STUDY</button>
+        <button class="st-pill active" data-stage-switch="ambient">AMBIENT</button>
+        <button class="st-pill" data-stage-switch="deck">DECK</button>
+        <button class="st-pill st-font-pill" data-stage-font>AA · SPO</button>
+        <button class="st-close" data-stage-close>✕</button>
+      </div>
+      <div class="amb-grid">
+        <div class="amb-left">
+          <div class="amb-art-wrap"><img id="ambArt" src="assets/logo.png" alt="" /></div>
+          <div class="amb-title" id="ambTitle">Select a Track</div>
+          <div class="amb-artist" id="ambArtist">—</div>
+          <div class="amb-prog-wrap" id="ambProgBar"><div class="amb-prog-fill" id="ambProgFill"></div></div>
+          <div class="amb-times tnum"><span id="ambElapsed">0:00</span><span id="ambDuration">0:00</span></div>
+          <div class="amb-transport">
+            <button class="amb-tbtn" data-st-action="prev"><svg viewBox="0 0 24 24" fill="currentColor"><polygon points="19,20 9,12 19,4"/><rect x="5" y="4" width="2.4" height="16" rx="1"/></svg></button>
+            <button class="amb-tbtn amb-play" data-st-action="toggle"><svg class="st-play-svg" viewBox="0 0 24 24" fill="currentColor"><polygon points="7,4 20,12 7,20"/></svg></button>
+            <button class="amb-tbtn" data-st-action="next"><svg viewBox="0 0 24 24" fill="currentColor"><polygon points="5,4 15,12 5,20"/><rect x="16.6" y="4" width="2.4" height="16" rx="1"/></svg></button>
+          </div>
+        </div>
+        <div class="amb-right"><div class="amb-lyrics" id="ambLyrics"></div></div>
+      </div>
+      <div class="amb-footer">JAMMER STAGE · ALBUM-SYNCED · YOUTUBE MUSIC</div>
+    </div>
+
+    <div class="stage-scene scene-study" id="sceneStudy">
+      <aside class="study-rail">
+        <button class="sr-btn active" data-stage-switch="study">STD</button>
+        <button class="sr-btn" data-stage-switch="ambient">AMB</button>
+        <button class="sr-btn" data-stage-switch="deck">DCK</button>
+        <div class="sr-div"></div>
+        <button class="sr-btn" data-stage-font>Aa</button>
+        <button class="sr-btn sr-close" data-stage-close>×</button>
+      </aside>
+      <div class="study-bento">
+        <div class="bento-card bento-clock">
+          <div class="bento-head">
+            <span class="bento-kicker">PIXEL CLOCK · LIVE</span>
+            <div class="clock-pills">
+              <button class="cpill active" data-clockmode="clock">CLOCK</button>
+              <button class="cpill" data-clockmode="focus">FOCUS 25M</button>
+              <button class="cpill" data-clockmode="break">BREAK 5M</button>
+              <button class="cpill active" id="studySecToggle">SEC</button>
+              <button class="cpill" id="studyHeartColorBtn">• PINK</button>
+            </div>
+          </div>
+          <div class="pixel-bezel" id="pixelBezel">
+            <div class="pixel-heart" id="pixelHeart"></div>
+            <div class="pixel-readout">
+              <div class="pixel-date-pill tnum" id="studyDateText">2026.12.29</div>
+              <div class="pixel-time tnum" id="studyClockTime">21:02<span class="pixel-sec">08</span></div>
+              <div class="pixel-day-pill" id="studyDayText">TUESDAY</div>
+            </div>
+          </div>
+          <div class="bento-foot tnum">
+            <span id="studyClockFooter">FONT: SPOTIFY · SESSIONS: 0</span>
+            <button class="cpill" id="studyTimerActionBtn" style="display:none;">START</button>
+          </div>
+        </div>
+        <div class="bento-card bento-lyrics">
+          <div class="bento-head"><span class="bento-kicker">LIVE LYRICS</span><span class="bento-badge" id="studyLyricsBadge">SYNCED</span></div>
+          <div class="study-lyrics-list" id="studyLyricsList"></div>
+        </div>
+        <div class="bento-card bento-np">
+          <div class="bento-head"><span class="bento-kicker">NOW PLAYING</span><span class="bento-kicker">YT MUSIC</span></div>
+          <div class="study-np-body">
+            <img class="study-np-art" id="studyNpArt" src="assets/logo.png" alt="" />
+            <div class="study-np-info">
+              <div class="study-np-tag">• NOW PLAYING</div>
+              <div class="study-np-title" id="studyNpTitle">Select a Track</div>
+              <div class="study-np-artist" id="studyNpArtist">—</div>
+              <div class="study-wave" id="studyWaveBars"></div>
+              <div class="study-np-times tnum"><span id="studyElapsed">0:00</span><span id="studyRemaining">-0:00</span></div>
+            </div>
+          </div>
+          <div class="study-np-transport">
+            <button class="amb-tbtn sm" data-st-action="prev"><svg viewBox="0 0 24 24" fill="currentColor"><polygon points="19,20 9,12 19,4"/><rect x="5" y="4" width="2.4" height="16" rx="1"/></svg></button>
+            <button class="study-play-circle" data-st-action="toggle"><svg class="st-play-svg" viewBox="0 0 24 24" fill="currentColor"><polygon points="7,4 20,12 7,20"/></svg></button>
+            <button class="amb-tbtn sm" data-st-action="next"><svg viewBox="0 0 24 24" fill="currentColor"><polygon points="5,4 15,12 5,20"/><rect x="16.6" y="4" width="2.4" height="16" rx="1"/></svg></button>
+          </div>
+        </div>
+        <div class="bento-card bento-cal">
+          <div class="cal-head"><button class="cal-arrow" id="calPrevBtn">‹</button><span class="cal-month" id="calMonthLabel">Dec 2026</span><button class="cal-arrow" id="calNextBtn">›</button></div>
+          <div class="cal-weekdays"><span>MON</span><span>TUE</span><span>WED</span><span>THU</span><span>FRI</span><span>SAT</span><span>SUN</span></div>
+          <div class="cal-days tnum" id="calDaysGrid"></div>
+        </div>
+        <div class="bento-card bento-log">
+          <div class="bento-head"><span class="bento-kicker">STUDY LOG</span><div class="clock-pills"><button class="cpill active" data-logtab="tasks">TASKS</button><button class="cpill" data-logtab="jam">JAM</button></div></div>
+          <div id="studyTasksPane" class="study-tasks-pane">
+            <div class="study-task-input-row"><input id="studyTaskInput" type="text" placeholder="Add study task..." /><button class="study-add-btn" id="studyTaskAddBtn">+</button></div>
+            <div class="study-tasks-list" id="studyTasksList"></div>
+          </div>
+          <div id="studyJamPane" class="study-jam-pane" style="display:none;">
+            <input id="studyJamName" type="text" placeholder="Encore" />
+            <button class="btn-jam-create sm" id="studyJamCreateBtn">CREATE JAM ROOM</button>
+            <div class="jam-join-row"><input id="studyJamCode" type="text" maxlength="8" placeholder="ROOM CODE" /><button class="btn-ghost btn-sm" id="studyJamJoinBtn">JOIN</button></div>
+            <div class="study-jam-status" id="studyJamStatus">Lobby · Not in a room</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="stage-scene scene-deck" id="sceneDeck">
+      <div class="deck-bg-split"></div>
+      <div class="deck-top">
+        <div class="deck-brand"><span class="deck-brand-dot"></span><span>jammer • deck</span></div>
+        <div class="deck-pills">
+          <button class="st-pill dark" data-stage-switch="study">STUDY</button>
+          <button class="st-pill dark" data-stage-switch="ambient">AMBIENT</button>
+          <button class="st-pill active" data-stage-switch="deck">DECK</button>
+          <button class="st-pill dark st-font-pill" data-stage-font>AA · SPO</button>
+          <button class="st-close dark" data-stage-close>×</button>
+        </div>
+      </div>
+      <div class="deck-main">
+        <div class="deck-left">
+          <div class="deck-queue-head"><span class="tnum" id="deckQueueMeta">UP NEXT · 0 TRACKS</span><button class="deck-refresh-btn" id="deckRefreshBtn">↻ Refresh</button></div>
+          <div class="deck-aside-watermark">A side</div>
+          <div class="deck-queue-list" id="deckQueueList"></div>
+        </div>
+        <div class="deck-center">
+          <div class="deck-turntable" id="deckTurntable">
+            <div class="deck-platter" id="deckPlatter"><div class="deck-grooves"></div><div class="deck-label"><img id="deckLabelImg" src="assets/logo.png" alt="" /><div class="deck-spindle"></div></div></div>
+            <div class="deck-tonearm" id="deckTonearm"><div class="tonearm-pivot"></div><div class="tonearm-shaft"></div><div class="tonearm-head"></div></div>
+          </div>
+        </div>
+        <div class="deck-right">
+          <div class="deck-cover-strip" id="deckCoverStrip"></div>
+          <div class="deck-artist" id="deckArtist">—</div>
+          <h2 class="deck-title" id="deckTitle">Select a Track</h2>
+          <div class="deck-lyrics" id="deckLyrics"></div>
+          <div class="deck-actions"><button class="deck-btn-next" data-st-action="next">Play Next ⏭</button><button class="deck-btn-sync" id="deckSyncJamBtn">Sync Jam Room</button></div>
+        </div>
+      </div>
+      <div class="deck-bottom-bar">
+        <button class="deck-back-btn" data-stage-close>←</button>
+        <div class="deck-bar-center">
+          <div class="deck-bar-btns">
+            <button class="amb-tbtn sm" data-st-action="prev"><svg viewBox="0 0 24 24" fill="currentColor"><polygon points="19,20 9,12 19,4"/><rect x="5" y="4" width="2.4" height="16" rx="1"/></svg></button>
+            <button class="amb-tbtn sm" data-st-action="toggle"><svg class="st-play-svg" viewBox="0 0 24 24" fill="currentColor"><polygon points="7,4 20,12 7,20"/></svg></button>
+            <span class="tnum deck-bar-time" id="deckBarElapsed">0:00</span>
+          </div>
+          <div class="deck-tall-wave" id="deckTallWave"></div>
+          <span class="tnum deck-bar-time" id="deckBarDuration">0:00</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="floating-jammer" id="floatingJammer">
+      <div class="fj-head"><div class="fj-title"><span>JAMMER</span> <em id="fjModeTag">LIVE</em></div><div class="fj-head-actions"><button class="fj-mini-btn" data-stage-switch="study">STUDY</button><button class="fj-mini-btn" id="fjCollapseBtn">−</button></div></div>
+      <div class="fj-body" id="fjBody">
+        <input id="fjNameInput" type="text" placeholder="Encore" />
+        <button class="fj-create-btn" id="fjCreateBtn">CREATE JAM ROOM</button>
+        <div class="fj-join-row"><input id="fjCodeInput" type="text" maxlength="8" placeholder="ROOM CODE" /><button class="fj-join-btn" id="fjJoinBtn">JOIN</button></div>
+        <div class="fj-status" id="fjStatus">Ready to jam</div>
+        <div class="fj-foot"><span>AD-BLOCK: LOCKED ON</span><span id="fjRoleText">LOBBY</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MOVIE PLAYER MODAL ==================== -->
+  <div class="modal-backdrop" id="playerBackdrop">
+    <div class="player-modal">
+      <div class="player-top">
+        <div class="player-title-wrap"><div class="player-title" id="playerTitle">Loading...</div><span class="id-warning" id="idWarning" style="display:none;"></span></div>
+        <div class="player-top-actions">
+          <button class="btn-shield relaxed" id="playerShieldBtn">Shield: Native</button>
+          <button class="btn-ghost btn-sm" id="playerRefBtn">Ref: origin</button>
+          <button class="btn-ghost btn-sm" id="playerReloadBtn">↻</button>
+          <button class="btn-ghost btn-sm" id="playerExternalBtn">↗</button>
+          <button class="btn-ghost btn-sm" id="modalWatchlistBtn">+ Library</button>
+          <button class="icon-btn" id="closePlayerBtn">✕</button>
+        </div>
+      </div>
+      <div class="compat-strip" id="compatStrip" style="display:none;">
+        <span id="compatStripText">Showing <strong>"Please Disable Sandbox"</strong> or a blank screen?</span>
+        <div class="compat-strip-actions"><button class="btn-compat-fix" id="compatFixBtn">Fix It</button><button class="btn-compat-next" id="compatNextSafeBtn">Next Safe</button><button class="compat-dismiss" id="compatDismissBtn">×</button></div>
+      </div>
+      <div class="video-wrap" id="videoWrap"><iframe id="playerIframe" allowfullscreen allow="autoplay; fullscreen; encrypted-media; picture-in-picture" referrerpolicy="origin"></iframe></div>
+      <div class="player-controls">
+        <div class="control-bar">
+          <span class="control-label">Server:</span><select id="serverSelect"></select>
+          <button class="btn-ghost btn-sm" id="nextServerBtn">Next Server ↻</button>
+          <span class="server-status-tag" id="serverStatusTag"></span>
+          <div id="tvNavBtns" class="tv-nav-btns"><button class="btn-ghost btn-sm" id="prevEpBtn">← Prev Ep</button><button class="btn-play btn-sm" id="nextEpBtn">Next Ep →</button></div>
+        </div>
+        <div class="server-pills" id="quickServers"></div>
+        <div class="tv-controls" id="tvControls"><div class="control-bar"><span class="control-label">Season:</span><select id="seasonSelect"></select></div><div class="episodes-grid" id="episodesGrid"></div></div>
+        <p class="overview-text" id="playerOverview"></p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Yes/No Popup for Movie Sandbox -->
+  <div class="modal-backdrop confirm-backdrop" id="adConfirmBackdrop">
+    <div class="confirm-modal">
+      <div class="confirm-icon"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
+      <h2 id="confirmTitle">Allow Sandbox Off?</h2>
+      <p class="confirm-desc" id="confirmDesc">Electron's built-in AdBlocker &amp; Popup Killer stays active even with sandbox off.</p>
+      <div class="confirm-options">
+        <div class="confirm-field"><label for="confirmModeSelect">Mode</label><select id="confirmModeSelect"><option value="relaxed">Relaxed — Native Popup Blocker Still ON</option><option value="balanced">Balanced</option></select></div>
+        <div class="confirm-field"><label for="confirmRefSelect">Referrer</label><select id="confirmRefSelect"><option value="origin">origin</option><option value="strict-origin-when-cross-origin">strict-origin-when-cross-origin</option><option value="no-referrer">no-referrer</option></select></div>
+        <label class="toggle-row"><input type="checkbox" id="confirmRememberCheck" /><span id="confirmRememberLabel">Remember for this server</span></label>
+      </div>
+      <div class="confirm-actions"><button class="btn-ghost" id="confirmNoBtn">No — Switch Safe</button><button class="btn-play" id="confirmYesBtn">Yes — Allow &amp; Play</button></div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop" id="settingsBackdrop">
+    <div class="settings-modal">
+      <div class="settings-head-row">
+        <h2>EncoreHUB Settings</h2>
+        <div class="settings-tabs">
+          <button class="stab active" data-stab="music">Music &amp; Skin</button>
+          <button class="stab" data-stab="movies">Movies &amp; Shield</button>
+        </div>
+      </div>
+      <div id="stab-music">
+        <div class="settings-section">
+          <span class="settings-label">APK 5-Client Innertube + Edge WebView2 Engine</span>
+          <div class="settings-grid-2">
+            <div class="confirm-field">
+              <label for="ytdlpClientSelect">YouTube Client Mode</label>
+              <select id="ytdlpClientSelect">
+                <option value="auto">Auto (TV Embed + Web Embed + Android VR + Piped)</option>
+                <option value="tv">TV / TV Embedded</option>
+                <option value="android">Android VR</option>
+                <option value="ios">iOS Client</option>
+                <option value="web">Web / MWeb</option>
+              </select>
+            </div>
+            <div class="confirm-field">
+              <label for="ytdlpCookiesSelect">Browser Cookies (Optional)</label>
+              <select id="ytdlpCookiesSelect">
+                <option value="none">None (Recommended)</option>
+                <option value="edge">Microsoft Edge</option>
+                <option value="brave">Brave Browser</option>
+                <option value="chrome">Google Chrome</option>
+                <option value="firefox">Firefox</option>
+              </select>
+            </div>
+          </div>
+          <div class="ytdlp-status-row">
+            <span class="tnum" id="settingsYtDlpVersion">yt-dlp: checking...</span>
+            <button class="btn-ghost btn-sm" id="updateYtDlpBtn">Update yt-dlp.exe</button>
+          </div>
+        </div>
+        <div class="settings-section"><span class="settings-label">Firebase Realtime DB URL (Jam Rooms)</span><input id="firebaseUrlInput" type="text" placeholder="https://jammer-4723e-default-rtdb.asia-southeast1.firebasedatabase.app" /></div>
+        <div class="settings-section">
+          <label class="toggle-row"><input type="checkbox" id="adblockEnableToggle" checked /><span>Enable Network AdBlocker &amp; Movie Popup Shield</span></label>
+          <label class="toggle-row" style="margin-top:8px;"><input type="checkbox" id="musicLightToggle" /><span>Warm Editorial Light Mode (#f6f3ee)</span></label>
+          <label class="toggle-row" style="margin-top:8px;"><input type="checkbox" id="pauseMusicOnMovieToggle" checked /><span>Automatically pause Music when playing a Movie</span></label>
+        </div>
+      </div>
+      <div id="stab-movies"  style="display:none;">
+        <div class="settings-section">
+          <div class="settings-grid-2">
+            <div class="confirm-field"><label for="defaultModeSelect">Movie Iframe Sandbox</label><select id="defaultModeSelect"><option value="relaxed">Native AdBlock (Recommended)</option><option value="strict">Strict Sandbox</option><option value="balanced">Balanced Sandbox</option></select></div>
+            <div class="confirm-field"><label for="defaultRefSelect">Default Referrer</label><select id="defaultRefSelect"><option value="origin">origin</option><option value="strict-origin-when-cross-origin">strict-origin-when-cross-origin</option><option value="no-referrer">no-referrer</option></select></div>
+          </div>
+          <label class="toggle-row" style="margin-top:10px;"><input type="checkbox" id="askBeforeRelaxToggle" /><span>Ask Yes/No before relaxing sandboxed servers</span></label>
+          <label class="toggle-row" style="margin-top:8px;"><input type="checkbox" id="showCompatStripToggle" checked /><span>Show quick Fix bar when sandbox is active</span></label>
+        </div>
+        <div class="settings-section"><div class="rules-header"><span class="settings-label">Saved Server Rules</span><button class="link-btn" id="resetRulesBtn">Reset All</button></div><div class="saved-rules-list" id="savedRulesList"></div></div>
+        <div class="settings-section"><span class="settings-label">Optional TMDB API Key</span><input id="apiKeyInput" type="text" placeholder="Leave blank for keyless catalog" /></div>
+      </div>
+      <div class="settings-actions">
+        <button class="btn-ghost btn-sm" id="clearCacheBtn">Clear Cache</button>
+        <button class="btn-ghost btn-sm" id="closeSettingsBtn">Cancel</button>
+        <button class="btn-play btn-sm" id="saveKeyBtn">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"><span id="toastText"></span><button class="toast-undo" id="toastUndoBtn" style="display:none;">UNDO</button></div>
+
+  <script src="js/shell.js"></script>
+  <audio id="audioEngine" preload="auto"></audio>
+  <script src="js/music-engine.js"></script>
+  <script src="js/stages.js"></script>
+  <script src="js/movies.js"></script>
+</body>
+</html>
