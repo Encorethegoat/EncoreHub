@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# PyInstaller build artifacts & local executables
+build/
+dist/
+*.spec
+EncoreHUB.exe
+
+# Auto-downloaded portable runtimes & local data
+runtime/
+torrentio-module/node_modules/
+torrentio-module/.hls-cache/
+torrentio-module/downloads/*
+!torrentio-module/downloads/.gitkeep
+package-lock.json
+torrentio-module/package-lock.json
+
+# Environment, logs & IDE
+.env
+.env.*
+*.log
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

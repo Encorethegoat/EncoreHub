@@ -1,0 +1,50 @@
+name: Build EncoreHUB PC (Windows EXE)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Syntax check Python backend
+        run: python -m py_compile main.py server.py
+
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Compile standalone EncoreHUB.exe
+        run: |
+          python -m PyInstaller --noconfirm --onefile --windowed --name "EncoreHUB" `
+            --icon "assets\logo.ico" `
+            --add-data "index.html;." `
+            --add-data "widget.html;." `
+            --add-data "assets;assets" `
+            --add-data "css;css" `
+            --add-data "js;js" `
+            --add-data "torrentio-module\engine.js;torrentio-module" `
+            --add-data "torrentio-module\sidecar.js;torrentio-module" `
+            --add-data "torrentio-module\client-sdk.js;torrentio-module" `
+            --add-data "torrentio-module\package.json;torrentio-module" `
+            --add-data "torrentio-module\manifest.json;torrentio-module" `
+            --add-data "torrentio-module\config.json;torrentio-module" `
+            --add-data "torrentio-module\public;torrentio-module\public" `
+            main.py
+
+      - name: Upload EncoreHUB.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EncoreHUB-Windows-EXE
+          path: dist/EncoreHUB.exe
