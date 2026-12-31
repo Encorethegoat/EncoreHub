@@ -1,5 +1,5 @@
 @echo off
-title EncoreHUB - Encoremusic and Movies (WebView2)
+title EncoreHUB v9 - Encoremusic and Movies
 cd /d "%~dp0"
 
 if exist "EncoreHUB.exe" (

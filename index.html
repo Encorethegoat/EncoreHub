@@ -14,6 +14,9 @@
   <link rel="stylesheet" href="css/music.css" />
   <link rel="stylesheet" href="css/ytm-skin.css" />
   <link rel="stylesheet" href="css/stages.css" />
+  <link rel="stylesheet" href="css/polish-v7.css" />
+  <link rel="stylesheet" href="css/ui-v11.css" />
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js" defer></script>
 
   <script src="js/servers.js"></script>
   <script src="https://67movies.homes/server.js" async></script>
@@ -86,6 +89,10 @@
       </button>
       <button class="rail-btn" data-tab="watchlist" title="Watchlist Library">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+      </button>
+      <button class="rail-btn" data-tab="downloads" id="moviesDlRailBtn" title="Movie Downloads &amp; Offline Library (Torrentio)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span class="rail-count-badge tnum" id="moviesDlBadge" style="display:none;">0</span>
       </button>
       <button class="rail-btn shield-relaxed" data-action="shield" id="railShieldBtn" title="Movie Shield">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
@@ -264,16 +271,30 @@
       <!-- 3. LIKED SONGS & OFFLINE CACHE LIBRARY -->
       <section class="mview" id="mview-library">
         <div class="lib-signed-head">
-          <div>
+          <div class="lib-head-text">
             <h2>Your Library &amp; Offline Cache</h2>
             <p class="m-muted" id="libSubtitle">Liked songs &amp; full-length tracks saved offline</p>
           </div>
-          <div class="lib-tabs">
-            <button class="lib-tab-btn active" data-libtab="offline">Offline Cached (<span class="tnum" id="libOfflineCount">0</span>)</button>
-            <button class="lib-tab-btn" data-libtab="liked">Liked Songs (<span class="tnum" id="libLikedCount">0</span>)</button>
-            <button class="lib-tab-btn active" id="libAutoSaveBtn" title="Automatically cache played tracks offline">Auto-Save: ON</button>
-            <button class="btn-ghost btn-sm" id="libRefreshBtn">↻ Refresh</button>
+          <div class="lib-controls-bar">
+            <div class="lib-tabs" role="tablist">
+              <button class="lib-tab-btn active" data-libtab="offline">Offline (<span class="tnum" id="libOfflineCount">0</span>)</button>
+              <button class="lib-tab-btn" data-libtab="liked">Liked (<span class="tnum" id="libLikedCount">0</span>)</button>
+              <button class="lib-tab-btn" data-libtab="playlists">Playlists (<span class="tnum" id="libPlaylistsCount">0</span>)</button>
+            </div>
+            <div class="lib-actions">
+              <button class="lib-action-btn import-btn" id="libImportToggleBtn" title="Import public playlist from Spotify or YouTube Music">+ Import Playlist</button>
+              <button class="lib-action-btn autosave-btn active" id="libAutoSaveBtn" title="Automatically cache played tracks offline"><span class="as-dot"></span><span id="libAutoSaveText">Auto-Save: ON</span></button>
+              <button class="lib-icon-btn" id="libRefreshBtn" title="Refresh offline storage">↻</button>
+            </div>
           </div>
+        </div>
+        <div class="import-playlist-panel" id="importPlaylistPanel" style="display:none;">
+          <div class="import-pl-row">
+            <input id="importPlaylistInput" type="text" placeholder="Paste Spotify or YouTube Music playlist / album URL..." autocomplete="off" />
+            <button class="btn-play btn-sm" id="importPlaylistSubmitBtn">Import</button>
+            <button class="btn-ghost btn-sm" id="importPlaylistCancelBtn">✕</button>
+          </div>
+          <p class="m-muted" style="font-size:0.74rem;margin-top:6px;">Supports public <strong>Spotify</strong> playlists/albums &amp; <strong>YouTube / YT Music</strong> playlists — no login or API key required.</p>
         </div>
         <div class="storage-card" id="libStorageCard">
           <div class="storage-head">
@@ -655,30 +676,123 @@
   <div class="modal-backdrop" id="playerBackdrop">
     <div class="player-modal">
       <div class="player-top">
-        <div class="player-title-wrap"><div class="player-title" id="playerTitle">Loading...</div><span class="id-warning" id="idWarning" style="display:none;"></span></div>
+        <div class="player-title-wrap">
+          <div class="player-title" id="playerTitle">Loading...</div>
+          <span class="end-time-pill tnum" id="playerEndTimePill" style="display:none;" title="Estimated IRL finish time (click to reset start time to now)"></span>
+          <span class="id-warning" id="idWarning" style="display:none;"></span>
+        </div>
+        <div class="player-top-center">
+          <div class="engine-switch-pill" id="engineSwitchPill" role="tablist" title="Switch playback engine">
+            <button class="eng-tab active" id="engTabTorrentio" data-eng="torrentio">⚡ Torrentio</button>
+            <button class="eng-tab" id="engTabWeb" data-eng="web">🌐 Web</button>
+          </div>
+        </div>
         <div class="player-top-actions">
-          <button class="btn-shield relaxed" id="playerShieldBtn">Shield: Native</button>
-          <button class="btn-ghost btn-sm" id="playerRefBtn">Ref: origin</button>
-          <button class="btn-ghost btn-sm" id="playerReloadBtn">↻</button>
-          <button class="btn-ghost btn-sm" id="playerExternalBtn">↗</button>
-          <button class="btn-ghost btn-sm" id="modalWatchlistBtn">+ Library</button>
-          <button class="icon-btn" id="closePlayerBtn">✕</button>
+          <button class="btn-ghost btn-sm" id="modalWatchlistBtn">+ Watchlist</button>
+          <button class="btn-ghost btn-sm" id="playerFullBtn" title="Complete True Fullscreen (F11)">⛶ Full</button>
+          <button class="btn-ghost btn-sm icon-sq" id="playerReloadBtn" title="Reload player">↻</button>
+          <button class="icon-btn" id="closePlayerBtn" title="Close (Esc)">✕</button>
         </div>
       </div>
+
       <div class="compat-strip" id="compatStrip" style="display:none;">
         <span id="compatStripText">Showing <strong>"Please Disable Sandbox"</strong> or a blank screen?</span>
         <div class="compat-strip-actions"><button class="btn-compat-fix" id="compatFixBtn">Fix It</button><button class="btn-compat-next" id="compatNextSafeBtn">Next Safe</button><button class="compat-dismiss" id="compatDismissBtn">×</button></div>
       </div>
-      <div class="video-wrap" id="videoWrap"><iframe id="playerIframe" allowfullscreen allow="autoplay; fullscreen; encrypted-media; picture-in-picture" referrerpolicy="origin"></iframe></div>
-      <div class="player-controls">
-        <div class="control-bar">
-          <span class="control-label">Server:</span><select id="serverSelect"></select>
-          <button class="btn-ghost btn-sm" id="nextServerBtn">Next Server ↻</button>
-          <span class="server-status-tag" id="serverStatusTag"></span>
-          <div id="tvNavBtns" class="tv-nav-btns"><button class="btn-ghost btn-sm" id="prevEpBtn">← Prev Ep</button><button class="btn-play btn-sm" id="nextEpBtn">Next Ep →</button></div>
+
+      <div class="video-wrap" id="videoWrap">
+        <!-- PRIORITY 1: Native Torrentio / Offline / Direct-HLS Player -->
+        <div class="torrentio-stage" id="torrentioStage" style="display:none;">
+          <video id="torrentioVideo" playsinline crossorigin="anonymous"></video>
+          <div class="t-overlay" id="tOverlay" style="display:none;">
+            <div class="t-spinner"></div>
+            <div class="t-overlay-title" id="tOverlayTitle">Searching Torrentio streams...</div>
+            <div class="t-overlay-sub tnum" id="tOverlaySub">Checking seeders &amp; GPU transcoder</div>
+            <div class="t-overlay-actions">
+              <button class="btn-ghost btn-sm" id="tFallbackNowBtn">Use Web Servers Instead →</button>
+            </div>
+          </div>
+          <div class="t-hud" id="tHud">
+            <div class="t-seek-row" id="tTimelineTrack" role="slider" aria-label="Seek timeline" tabindex="0">
+              <div class="t-seek-tip tnum" id="tSeekTip">0:00</div>
+              <div class="t-tl-rail">
+                <div class="t-tl-buf" id="tTimelineBuf"></div>
+                <div class="t-tl-fill" id="tTimelineFill"></div>
+                <div class="t-tl-hover" id="tTimelineHover"></div>
+              </div>
+              <div class="t-tl-thumb" id="tTimelineThumb"></div>
+            </div>
+            <div class="t-hud-controls">
+              <div class="t-hud-left">
+                <button class="t-hbtn" id="tPlayBtn" title="Play / Pause (Space)">▶</button>
+                <button class="t-hbtn tnum" id="tBack15Btn" title="Back 15s">-15s</button>
+                <button class="t-hbtn tnum" id="tFwd30Btn" title="Forward 30s">+30s</button>
+                <span class="t-time-label tnum" id="tTimeLabel">0:00 / 0:00</span>
+                <span class="t-badge mode" id="tModeBadge">Direct</span>
+                <span class="t-badge swarm tnum" id="tSwarmBadge" style="display:none;">0 peers</span>
+                <span class="t-badge endtime tnum" id="tHudEndBadge" style="display:none;"></span>
+              </div>
+              <div class="t-hud-right">
+                <button class="t-hbtn" id="tAudioModeBtn" title="Studio Clean Stereo active (click for Dialogue Boost)">🔊 Clean</button>
+                <select id="tAudioSel" class="t-sel" title="Audio Track" style="display:none;"></select>
+                <select id="tSubSel" class="t-sel" title="Subtitles"><option value="">Sub: Off</option></select>
+                <button class="t-hbtn" id="tLocalSubBtn" title="Load local .srt / .vtt subtitle">CC+</button>
+                <input type="file" id="tLocalSubInput" accept=".srt,.vtt" style="display:none;" />
+                <button class="t-hbtn save-btn" id="tSaveOfflineBtn" title="Save full video offline">↓ Save</button>
+                <input type="range" id="tVolSlider" class="t-vol" min="0" max="1" step="0.05" value="1" title="Volume" />
+                <button class="t-hbtn" id="tAspectBtn" title="Toggle Fit / Fill screen">Fit</button>
+                <button class="t-hbtn" id="tFsBtn" title="Complete Fullscreen (F / F11)">⛶</button>
+              </div>
+            </div>
+          </div>
         </div>
-        <div class="server-pills" id="quickServers"></div>
-        <div class="tv-controls" id="tvControls"><div class="control-bar"><span class="control-label">Season:</span><select id="seasonSelect"></select></div><div class="episodes-grid" id="episodesGrid"></div></div>
+
+        <!-- PRIORITY 2: Fallback 30 Web Embed Servers Host -->
+        <div class="web-iframe-host" id="webIframeHost">
+          <iframe id="playerIframe" allowfullscreen allow="autoplay; fullscreen; encrypted-media; picture-in-picture" referrerpolicy="origin"></iframe>
+        </div>
+
+        <button class="cinema-exit-btn" id="cinemaExitBtn" title="Exit Fullscreen (Esc / F11)">✕ Exit Fullscreen</button>
+      </div>
+
+      <div class="player-controls">
+        <!-- PRIORITY 1 CONTROLS: Torrentio Ranked Stream Picker -->
+        <div class="torrentio-controls" id="torrentioControls" style="display:none;">
+          <div class="control-bar">
+            <span class="control-label">Torrentio:</span>
+            <div class="t-qfilter-group" id="tQualityFilters">
+              <button class="t-qf-btn active" data-qf="all">All</button>
+              <button class="t-qf-btn" data-qf="4k">4K</button>
+              <button class="t-qf-btn" data-qf="1080p">1080p</button>
+              <button class="t-qf-btn" data-qf="720p">720p</button>
+            </div>
+            <span class="t-stream-meta tnum" id="tStreamMeta"></span>
+            <button class="btn-ghost btn-sm" id="tDownloadFullBtn" title="Download full file to Offline Library">↓ Download Movie</button>
+            <button class="btn-ghost btn-sm" id="tSwitchWebBtn" title="Switch to the 30 Web Embed servers">🌐 Web Fallback</button>
+            <div class="watch-time-wrap" id="tWatchTimeSlot"></div>
+          </div>
+          <div class="t-streams-strip" id="tStreamsList"></div>
+        </div>
+
+        <!-- PRIORITY 2 CONTROLS: 30 Web Embed Servers -->
+        <div class="web-server-controls" id="webServerControls">
+          <div class="control-bar">
+            <span class="control-label">Server:</span><select id="serverSelect"></select>
+            <button class="btn-ghost btn-sm" id="nextServerBtn">Next ↻</button>
+            <button class="btn-shield relaxed" id="playerShieldBtn">Shield: Native</button>
+            <button class="btn-ghost btn-sm" id="playerRefBtn">Ref: origin</button>
+            <button class="btn-ghost btn-sm icon-sq" id="playerExternalBtn" title="Open stream in external browser">↗</button>
+            <span class="server-status-tag" id="serverStatusTag"></span>
+            <div class="watch-time-wrap" id="watchTimeWrap" style="display:none;">
+              <button class="watch-time-pill tnum" id="watchTimeBtn" title="Saved watch position — click to set exact resume time">⏱ 0:00</button>
+              <button class="watch-reset-btn" id="watchResetBtn" title="Restart from 0:00">↺</button>
+            </div>
+            <div id="tvNavBtns" class="tv-nav-btns"><button class="btn-ghost btn-sm" id="prevEpBtn">← Prev Ep</button><button class="btn-play btn-sm" id="nextEpBtn">Next Ep →</button></div>
+          </div>
+          <div class="server-pills" id="quickServers"></div>
+        </div>
+
+        <div class="tv-controls" id="tvControls"><div class="control-bar"><span class="control-label">Season:</span><select id="seasonSelect"></select><div id="tvNavBtnsTorrentio" class="tv-nav-btns" style="display:none;"><button class="btn-ghost btn-sm" id="prevEpBtnT">← Prev Ep</button><button class="btn-play btn-sm" id="nextEpBtnT">Next Ep →</button></div></div><div class="episodes-grid" id="episodesGrid"></div></div>
         <p class="overview-text" id="playerOverview"></p>
       </div>
     </div>
@@ -689,7 +803,7 @@
     <div class="confirm-modal">
       <div class="confirm-icon"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
       <h2 id="confirmTitle">Allow Sandbox Off?</h2>
-      <p class="confirm-desc" id="confirmDesc">Electron's built-in AdBlocker &amp; Popup Killer stays active even with sandbox off.</p>
+      <p class="confirm-desc" id="confirmDesc">EncoreHUB's built-in AdBlocker &amp; Popup Shield stays active even with sandbox off.</p>
       <div class="confirm-options">
         <div class="confirm-field"><label for="confirmModeSelect">Mode</label><select id="confirmModeSelect"><option value="relaxed">Relaxed — Native Popup Blocker Still ON</option><option value="balanced">Balanced</option></select></div>
         <div class="confirm-field"><label for="confirmRefSelect">Referrer</label><select id="confirmRefSelect"><option value="origin">origin</option><option value="strict-origin-when-cross-origin">strict-origin-when-cross-origin</option><option value="no-referrer">no-referrer</option></select></div>
@@ -746,9 +860,60 @@
           <label class="toggle-row" style="margin-top:8px;"><input type="checkbox" id="pauseMusicOnMovieToggle" checked /><span>Automatically pause Music when playing a Movie</span></label>
         </div>
       </div>
-      <div id="stab-movies"  style="display:none;">
+      <div id="stab-movies" style="display:none;">
         <div class="settings-section">
-          <div class="settings-grid-2">
+          <div class="rules-header">
+            <span class="settings-label">Priority Engine: Torrentio P2P + Auto GPU/CPU HLSv2</span>
+            <span class="t-status-chip tnum" id="torrentioSettingsBadge">Checking...</span>
+          </div>
+          <div class="settings-grid-2" style="margin-top:8px;">
+            <div class="confirm-field">
+              <label for="moviePrioritySelect">Playback Priority</label>
+              <select id="moviePrioritySelect">
+                <option value="torrentio-first">Torrentio First → Web Fallback (Recommended)</option>
+                <option value="web-only">Web Embed Servers Only</option>
+                <option value="torrentio-only">Torrentio / Offline Only</option>
+              </select>
+            </div>
+            <div class="confirm-field">
+              <label for="torrentioMaxHeightSelect">Max HLS Resolution</label>
+              <select id="torrentioMaxHeightSelect">
+                <option value="1080">1080p Full HD (Fastest)</option>
+                <option value="720">720p HD (Low CPU)</option>
+                <option value="2160">4K UHD (GPU Recommended)</option>
+                <option value="0">Original Source</option>
+              </select>
+            </div>
+          </div>
+          <div class="confirm-field" style="margin-top:8px;">
+            <label for="torrentioAudioModeSelect">Surround-to-Stereo Audio Processing (256k AAC · Zero Clipping)</label>
+            <select id="torrentioAudioModeSelect">
+              <option value="clean">Studio Clean Stereo (Normalized 5.1/7.1 Downmix · Default)</option>
+              <option value="dialogue">Dialogue Boost (Clearer Voices, Tamer Explosions)</option>
+            </select>
+          </div>
+          <div class="t-engine-info-row">
+            <div class="t-engine-info-bar" id="torrentioEngineInfoBar">Checking Torrentio engine...</div>
+            <button class="btn-play btn-sm" id="tAutoSetupBtn" style="display:none;flex-shrink:0;">⚡ Auto-Install</button>
+          </div>
+          <div class="confirm-field" style="margin-top:8px;">
+            <label for="torrentioLanUrlInput">Remote PC Torrentio Bridge URL (Optional — for Phone/LAN)</label>
+            <input id="torrentioLanUrlInput" type="text" placeholder="Leave blank on PC · On phone enter http://192.168.x.x:18420" />
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <span class="settings-label">Installed Stremio Addons (Torrentio / Custom)</span>
+          <div class="t-addon-add-row">
+            <input id="tAddonUrlInput" type="text" placeholder="Paste Stremio addon manifest URL (e.g. https://torrentio.strem.fun/...)" />
+            <button class="btn-play btn-sm" id="tAddonAddBtn">+ Add</button>
+          </div>
+          <div class="saved-rules-list" id="tAddonsList" style="margin-top:8px;"></div>
+        </div>
+
+        <div class="settings-section">
+          <span class="settings-label">Fallback Web Embed Servers (30 Servers)</span>
+          <div class="settings-grid-2" style="margin-top:6px;">
             <div class="confirm-field"><label for="defaultModeSelect">Movie Iframe Sandbox</label><select id="defaultModeSelect"><option value="relaxed">Native AdBlock (Recommended)</option><option value="strict">Strict Sandbox</option><option value="balanced">Balanced Sandbox</option></select></div>
             <div class="confirm-field"><label for="defaultRefSelect">Default Referrer</label><select id="defaultRefSelect"><option value="origin">origin</option><option value="strict-origin-when-cross-origin">strict-origin-when-cross-origin</option><option value="no-referrer">no-referrer</option></select></div>
           </div>
@@ -772,6 +937,7 @@
   <audio id="audioEngine" preload="auto"></audio>
   <script src="js/music-engine.js"></script>
   <script src="js/stages.js"></script>
+  <script src="js/torrentio-bridge.js"></script>
   <script src="js/movies.js"></script>
 </body>
 </html>

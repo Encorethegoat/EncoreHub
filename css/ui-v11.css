@@ -1,0 +1,731 @@
+/* ==================== ENCOREHUB v11 — CLEAN OBSIDIAN CINEMA & STUDIO UI OVERHAUL ==================== */
+
+:root {
+  --v11-bg: #09090d;
+  --v11-surface: #111117;
+  --v11-surface-2: #181822;
+  --v11-surface-3: #20202e;
+  --v11-border: rgba(255, 255, 255, 0.08);
+  --v11-border-strong: rgba(255, 255, 255, 0.14);
+  --v11-ink: #f4f4f6;
+  --v11-muted: #9898a8;
+  --v11-accent: #8b5cf6;
+  --v11-accent-soft: rgba(139, 92, 246, 0.16);
+}
+
+/* ==================== 1. CLEAN UNIFIED SIDEBAR ==================== */
+.sidebar {
+  width: 68px !important;
+  background: #0b0b10 !important;
+  border-right: 1px solid var(--v11-border) !important;
+  padding: 14px 8px !important;
+  gap: 10px !important;
+}
+body[data-workspace="music"] .sidebar {
+  background: color-mix(in srgb, var(--deep) 92%, #000 8%) !important;
+}
+body[data-workspace="music"].music-light .sidebar {
+  background: #ffffff !important;
+  border-right-color: rgba(20, 20, 23, 0.09) !important;
+}
+.brand-logo-img {
+  width: 38px !important;
+  height: 38px !important;
+  border-radius: 10px !important;
+}
+.workspace-switch {
+  padding: 4px !important;
+  border-radius: 12px !important;
+  background: rgba(255, 255, 255, 0.035) !important;
+  border: 1px solid var(--v11-border) !important;
+  gap: 4px !important;
+}
+.ws-btn {
+  padding: 7px 2px !important;
+  border-radius: 9px !important;
+  font-size: 0.58rem !important;
+  letter-spacing: 0.04em !important;
+  color: #8b8b9e !important;
+}
+.ws-btn.active {
+  background: #f4f4f6 !important;
+  color: #09090d !important;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45) !important;
+}
+body[data-workspace="music"] .ws-btn.active {
+  background: rgb(var(--vib)) !important;
+  color: #0b0b0f !important;
+  box-shadow: 0 4px 14px rgba(var(--vib), 0.3) !important;
+}
+.rail-btn {
+  width: 42px !important;
+  height: 40px !important;
+  border-radius: 10px !important;
+  color: #7c7c92 !important;
+}
+.rail-btn:hover {
+  background: rgba(255, 255, 255, 0.07) !important;
+  color: #f4f4f6 !important;
+}
+.rail-btn.active {
+  background: rgba(255, 255, 255, 0.11) !important;
+  color: #ffffff !important;
+}
+body[data-workspace="music"] .rail-btn.active {
+  background: rgba(var(--vib), 0.18) !important;
+  color: rgb(var(--vib)) !important;
+}
+
+/* ==================== 2. CLEAN MOVIES WORKSPACE & EDITORIAL HERO ==================== */
+.workspace-movies {
+  background: var(--v11-bg) !important;
+}
+.stage-backdrop {
+  height: 70vh !important;
+  opacity: 0.72 !important;
+  filter: saturate(1.05);
+}
+.stage-vignette {
+  height: 72vh !important;
+  background:
+    linear-gradient(90deg, #09090d 0%, rgba(9, 9, 13, 0.92) 32%, rgba(9, 9, 13, 0.42) 64%, rgba(9, 9, 13, 0.18) 100%),
+    linear-gradient(0deg, #09090d 0%, rgba(9, 9, 13, 0.84) 24%, rgba(9, 9, 13, 0.25) 56%, rgba(9, 9, 13, 0.45) 100%) !important;
+}
+
+.floating-search {
+  position: sticky !important;
+  top: 0 !important;
+  z-index: 40 !important;
+  padding: 14px 32px !important;
+  background: linear-gradient(180deg, rgba(9, 9, 13, 0.94) 0%, rgba(9, 9, 13, 0.72) 70%, transparent 100%) !important;
+}
+.search-inner {
+  gap: 16px !important;
+  align-items: center !important;
+}
+.brand-wordmark {
+  font-size: 1.08rem !important;
+  letter-spacing: -0.025em !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ws-tag {
+  font-size: 0.6rem !important;
+  font-weight: 800 !important;
+  letter-spacing: 0.08em !important;
+  padding: 3px 8px !important;
+  border-radius: 999px !important;
+  background: rgba(255, 255, 255, 0.09) !important;
+  color: #e4e4ec !important;
+  border: 1px solid var(--v11-border) !important;
+}
+.search-box {
+  max-width: 420px !important;
+  margin-left: auto !important;
+}
+.search-box input {
+  height: 38px !important;
+  padding: 0 36px 0 16px !important;
+  border-radius: 999px !important;
+  background: rgba(17, 17, 23, 0.9) !important;
+  border: 1px solid var(--v11-border-strong) !important;
+  color: var(--v11-ink) !important;
+  font-size: 0.84rem !important;
+}
+.search-box input:focus {
+  border-color: rgba(255, 255, 255, 0.42) !important;
+  background: #14141d !important;
+}
+
+/* Understated, clean Shield pill (no loud neon yellow box) */
+.shield-badge {
+  height: 36px !important;
+  padding: 0 13px !important;
+  font-size: 0.74rem !important;
+  font-weight: 700 !important;
+  background: rgba(17, 17, 23, 0.88) !important;
+  border: 1px solid var(--v11-border-strong) !important;
+  color: #d4d4e0 !important;
+}
+.shield-badge.relaxed {
+  background: rgba(17, 17, 23, 0.88) !important;
+  border-color: rgba(34, 197, 94, 0.35) !important;
+  color: #bbf7d0 !important;
+}
+.shield-badge.relaxed .dot {
+  background: #22c55e !important;
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.65) !important;
+}
+
+.hero {
+  padding: 24px 32px 26px !important;
+  min-height: 290px !important;
+  max-width: 660px !important;
+}
+.hero-title {
+  font-size: clamp(2rem, 3.6vw, 3.1rem) !important;
+  font-weight: 900 !important;
+  letter-spacing: -0.035em !important;
+  margin-bottom: 10px !important;
+}
+.hero-meta {
+  gap: 10px !important;
+  font-size: 0.82rem !important;
+  margin-bottom: 12px !important;
+}
+.hero-end-badge {
+  background: rgba(255, 255, 255, 0.08) !important;
+  border: 1px solid var(--v11-border-strong) !important;
+  color: #e4e4f0 !important;
+  font-size: 0.74rem !important;
+  padding: 3px 10px !important;
+}
+.hero-desc {
+  font-size: 0.9rem !important;
+  color: #c9c9d8 !important;
+  line-height: 1.58 !important;
+  margin-bottom: 14px !important;
+  -webkit-line-clamp: 2 !important;
+}
+.hero-cast {
+  font-size: 0.78rem !important;
+  color: var(--v11-muted) !important;
+  margin-bottom: 18px !important;
+}
+.hero-actions {
+  gap: 10px !important;
+}
+.workspace-movies .hero-actions .btn-play {
+  height: 42px !important;
+  padding: 0 22px !important;
+  border-radius: 999px !important;
+  background: #ffffff !important;
+  color: #09090d !important;
+  font-weight: 800 !important;
+  font-size: 0.88rem !important;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45) !important;
+}
+.workspace-movies .hero-actions .btn-play:hover {
+  background: #e9e9ef !important;
+  transform: translateY(-1px) !important;
+}
+.workspace-movies .hero-actions .btn-ghost {
+  height: 42px !important;
+  padding: 0 18px !important;
+  border-radius: 999px !important;
+  background: rgba(255, 255, 255, 0.08) !important;
+  border: 1px solid var(--v11-border-strong) !important;
+  color: #f4f4f6 !important;
+  font-weight: 700 !important;
+}
+.workspace-movies .hero-actions .btn-ghost:hover {
+  background: rgba(255, 255, 255, 0.14) !important;
+}
+
+#appMain {
+  padding: 6px 32px 72px !important;
+}
+.section {
+  margin-bottom: 28px !important;
+}
+.section-title {
+  font-size: 1.08rem !important;
+  font-weight: 800 !important;
+  letter-spacing: -0.02em !important;
+  color: #f4f4f6 !important;
+}
+.row {
+  gap: 14px !important;
+  padding: 6px 2px 14px !important;
+}
+.card {
+  flex: 0 0 158px !important;
+}
+.poster-wrap {
+  border-radius: 12px !important;
+  border: 1px solid rgba(255, 255, 255, 0.07) !important;
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.5) !important;
+}
+.card:hover {
+  transform: translate3d(0, -4px, 0) !important;
+}
+.card:hover .poster-wrap, .card.focused .poster-wrap {
+  border-color: rgba(255, 255, 255, 0.55) !important;
+  box-shadow: 0 18px 34px rgba(0, 0, 0, 0.72) !important;
+}
+.card-title {
+  font-size: 0.82rem !important;
+  font-weight: 600 !important;
+  color: #e2e2ec !important;
+  margin-top: 8px !important;
+}
+
+/* ==================== 3. CLEAN THEATER MOVIE PLAYER MODAL ==================== */
+#playerBackdrop {
+  background: rgba(4, 4, 8, 0.84) !important;
+  padding: 18px !important;
+}
+.player-modal {
+  max-width: 1180px !important;
+  background: #0e0e14 !important;
+  border: 1px solid var(--v11-border-strong) !important;
+  border-radius: 18px !important;
+  box-shadow: 0 32px 90px rgba(0, 0, 0, 0.85) !important;
+}
+
+.player-top {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center !important;
+  gap: 12px !important;
+  padding: 12px 18px !important;
+  background: #12121a !important;
+  border-bottom: 1px solid var(--v11-border) !important;
+}
+.player-title-wrap {
+  display: flex !important;
+  align-items: center !important;
+  gap: 10px !important;
+  min-width: 0 !important;
+}
+.player-title {
+  font-size: 0.96rem !important;
+  font-weight: 800 !important;
+  letter-spacing: -0.015em !important;
+  color: #ffffff !important;
+}
+.end-time-pill {
+  background: rgba(255, 255, 255, 0.06) !important;
+  border: 1px solid var(--v11-border-strong) !important;
+  color: #d4d4e4 !important;
+  font-size: 0.7rem !important;
+  padding: 3px 9px !important;
+}
+.player-top-center {
+  display: flex;
+  justify-content: center;
+}
+.player-top-actions {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  gap: 6px !important;
+  flex-wrap: nowrap !important;
+}
+.player-top-actions .btn-sm,
+.player-top-actions .icon-btn {
+  height: 32px !important;
+  padding: 0 11px !important;
+  border-radius: 9px !important;
+  font-size: 0.75rem !important;
+  font-weight: 700 !important;
+  white-space: nowrap;
+}
+.player-top-actions .icon-sq,
+.player-top-actions .icon-btn {
+  width: 32px !important;
+  padding: 0 !important;
+  display: inline-grid !important;
+  place-items: center !important;
+}
+
+.engine-switch-pill {
+  background: #0a0a0f !important;
+  border: 1px solid var(--v11-border-strong) !important;
+  padding: 3px !important;
+  gap: 3px !important;
+}
+.eng-tab {
+  height: 26px !important;
+  padding: 0 12px !important;
+  font-size: 0.72rem !important;
+  font-weight: 800 !important;
+  color: #8f8fa3 !important;
+}
+.eng-tab.active {
+  background: #f4f4f6 !important;
+  color: #09090d !important;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.4) !important;
+}
+
+/* Clean Player Controls Area Below Video */
+.player-controls {
+  padding: 14px 18px 18px !important;
+  background: #0e0e14 !important;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.control-bar {
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  flex-wrap: wrap !important;
+  margin: 0 !important;
+}
+.control-label {
+  font-size: 0.72rem !important;
+  font-weight: 800 !important;
+  letter-spacing: 0.06em !important;
+  text-transform: uppercase !important;
+  color: var(--v11-muted) !important;
+}
+.control-bar select,
+.filter-bar select {
+  height: 32px !important;
+  padding: 0 10px !important;
+  border-radius: 9px !important;
+  background: #171722 !important;
+  border: 1px solid var(--v11-border-strong) !important;
+  color: #f4f4f6 !important;
+  font-size: 0.76rem !important;
+  font-weight: 600 !important;
+}
+.control-bar .btn-sm,
+.control-bar .btn-shield {
+  height: 32px !important;
+  padding: 0 11px !important;
+  border-radius: 9px !important;
+  font-size: 0.74rem !important;
+  font-weight: 700 !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.control-bar .icon-sq {
+  width: 32px !important;
+  padding: 0 !important;
+  justify-content: center;
+}
+
+/* Torrentio Release Cards Strip */
+.t-streams-strip {
+  padding: 6px 0 4px !important;
+  gap: 8px !important;
+}
+.t-stream-pill {
+  padding: 7px 12px !important;
+  border-radius: 10px !important;
+  background: #15151f !important;
+  border: 1px solid var(--v11-border) !important;
+}
+.t-stream-pill:hover {
+  background: #1d1d2b !important;
+  border-color: rgba(255, 255, 255, 0.25) !important;
+}
+.t-stream-pill.active {
+  background: rgba(255, 255, 255, 0.1) !important;
+  border-color: #ffffff !important;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.2) !important;
+}
+.t-qf-btn.active {
+  background: #f4f4f6 !important;
+  color: #09090d !important;
+}
+
+/* Cleaner Episode Cards Grid */
+.episodes-grid {
+  display: grid !important;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)) !important;
+  gap: 8px !important;
+  max-height: 150px !important;
+  overflow-y: auto !important;
+  padding-right: 4px;
+}
+.ep-btn {
+  padding: 9px 12px !important;
+  border-radius: 10px !important;
+  background: #15151f !important;
+  border: 1px solid var(--v11-border) !important;
+  color: #d4d4e2 !important;
+  font-size: 0.76rem !important;
+  font-weight: 600 !important;
+  text-align: left !important;
+}
+.ep-btn:hover {
+  background: #1e1e2c !important;
+  border-color: rgba(255, 255, 255, 0.22) !important;
+  color: #ffffff !important;
+}
+.ep-btn.active {
+  background: #f4f4f6 !important;
+  border-color: #f4f4f6 !important;
+  color: #09090d !important;
+  font-weight: 800 !important;
+}
+.overview-text {
+  font-size: 0.82rem !important;
+  color: var(--v11-muted) !important;
+  line-height: 1.55 !important;
+  margin: 2px 0 0 !important;
+}
+
+/* Clean Video HUD */
+.t-hud {
+  padding: 36px 18px 14px !important;
+  background: linear-gradient(0deg, rgba(6, 6, 10, 0.96) 0%, rgba(6, 6, 10, 0.7) 58%, transparent 100%) !important;
+}
+.t-seek-bar { accent-color: #ffffff !important; }
+.t-vol { accent-color: #ffffff !important; }
+.t-hbtn {
+  height: 30px !important;
+  border-radius: 8px !important;
+  background: rgba(255, 255, 255, 0.09) !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+}
+.t-hbtn:hover {
+  background: rgba(255, 255, 255, 0.2) !important;
+}
+.t-badge.mode {
+  background: rgba(255, 255, 255, 0.1) !important;
+  border-color: rgba(255, 255, 255, 0.2) !important;
+  color: #f4f4f6 !important;
+}
+
+/* ==================== 4. MUSIC WORKSPACE & SETTINGS POLISH ==================== */
+.music-topbar {
+  padding: 12px 28px !important;
+  border-bottom: 1px solid var(--m-border) !important;
+}
+.music-views {
+  padding: 22px 28px 110px !important;
+}
+.music-search-wrap input {
+  height: 38px !important;
+  border-radius: 999px !important;
+  font-size: 0.84rem !important;
+}
+.m-greeting-title {
+  font-weight: 900 !important;
+  letter-spacing: -0.035em !important;
+}
+.m-album-card {
+  border-radius: 14px !important;
+  padding: 10px !important;
+  transition: transform 0.18s ease, background 0.18s ease, border-color 0.18s ease !important;
+}
+.m-album-card:hover {
+  transform: translate3d(0, -3px, 0) !important;
+}
+.m-qp-card {
+  border-radius: 12px !important;
+}
+
+/* Clean Settings Modal */
+.settings-modal {
+  max-width: 620px !important;
+  background: #111118 !important;
+  border: 1px solid var(--v11-border-strong) !important;
+  border-radius: 18px !important;
+  padding: 22px 24px !important;
+}
+body.music-light .settings-modal {
+  background: #ffffff !important;
+  border-color: rgba(20, 20, 23, 0.12) !important;
+}
+.settings-section {
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--v11-border);
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin-bottom: 12px !important;
+}
+body.music-light .settings-section {
+  background: #f8f6f2;
+  border-color: rgba(20, 20, 23, 0.08);
+}
+
+/* Responsive fallback for medium screens so 3-zone header wraps gracefully */
+@media (max-width: 960px) {
+  .player-top {
+    grid-template-columns: 1fr auto !important;
+  }
+  .player-top-center {
+    grid-column: 1 / -1;
+    order: 3;
+    justify-content: flex-start;
+  }
+}
+
+
+/* ==================== 5. v12 CUSTOM PRECISION TIMELINE BAR (EXACT PLAYED + BUFFERED + SCRUB) ==================== */
+.t-seek-row {
+  position: relative;
+  width: 100%;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+}
+.t-tl-rail {
+  position: relative;
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  overflow: hidden;
+  transition: height 0.14s ease;
+}
+.t-seek-row:hover .t-tl-rail,
+.t-seek-row.scrubbing .t-tl-rail {
+  height: 8px;
+}
+.t-tl-buf {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0%;
+  background: rgba(255, 255, 255, 0.34);
+  border-radius: 999px;
+  pointer-events: none;
+}
+.t-tl-hover {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0%;
+  background: rgba(255, 255, 255, 0.18);
+  pointer-events: none;
+}
+.t-tl-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0%;
+  background: linear-gradient(90deg, #a78bfa 0%, #ffffff 100%);
+  border-radius: 999px;
+  pointer-events: none;
+}
+.t-tl-thumb {
+  position: absolute;
+  top: 50%;
+  left: 0%;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 10px rgba(0, 0, 0, 0.65), 0 0 0 2px rgba(139, 92, 246, 0.5);
+  transform: translate(-50%, -50%) scale(0.92);
+  pointer-events: none;
+  transition: transform 0.12s ease;
+}
+.t-seek-row:hover .t-tl-thumb,
+.t-seek-row.scrubbing .t-tl-thumb {
+  transform: translate(-50%, -50%) scale(1.22);
+}
+.t-seek-tip {
+  bottom: 24px !important;
+  padding: 4px 9px !important;
+  border-radius: 7px !important;
+  background: rgba(10, 10, 15, 0.96) !important;
+  border: 1px solid rgba(255, 255, 255, 0.2) !important;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.6);
+}
+.t-badge.endtime {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #e4e4f2;
+}
+.torrentio-stage video.aspect-cover {
+  object-fit: cover !important;
+}
+
+/* ==================== 6. v12 TRUE EDGE-TO-EDGE FULLSCREEN (ZERO SCROLLBAR, ZERO ROUNDED CORNERS, ZERO CONTAIN TRAP!) ==================== */
+html.movie-cinema-full,
+body.movie-cinema-full {
+  overflow: hidden !important;
+  width: 100% !important;
+  height: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  background: #000000 !important;
+}
+body.movie-cinema-full.hud-idle,
+body.movie-cinema-full.hud-idle * {
+  cursor: none !important;
+}
+body.movie-cinema-full .sidebar,
+body.movie-cinema-full .mini-player {
+  display: none !important;
+}
+body.movie-cinema-full #playerBackdrop {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  overflow: hidden !important;
+  background: #000000 !important;
+  backdrop-filter: none !important;
+  z-index: 9990 !important;
+}
+body.movie-cinema-full .player-modal {
+  contain: none !important;
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  border: none !important;
+  border-radius: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  box-shadow: none !important;
+  overflow: hidden !important;
+  background: #000000 !important;
+  animation: none !important;
+}
+body.movie-cinema-full .player-top,
+body.movie-cinema-full .compat-strip,
+body.movie-cinema-full .player-controls {
+  display: none !important;
+}
+body.movie-cinema-full .video-wrap {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  border-radius: 0 !important;
+  aspect-ratio: auto !important;
+  overflow: hidden !important;
+  background: #000000 !important;
+  z-index: 9995 !important;
+}
+body.movie-cinema-full .torrentio-stage,
+body.movie-cinema-full .torrentio-stage video,
+body.movie-cinema-full .web-iframe-host,
+body.movie-cinema-full .web-iframe-host iframe {
+  width: 100% !important;
+  height: 100% !important;
+  border-radius: 0 !important;
+  border: none !important;
+}
+body.movie-cinema-full .cinema-exit-btn {
+  display: inline-flex !important;
+  top: 16px !important;
+  right: 18px !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  background: rgba(14, 14, 20, 0.86) !important;
+  border: 1px solid rgba(255, 255, 255, 0.22) !important;
+  transition: opacity 0.22s ease, background 0.16s ease !important;
+}
+body.movie-cinema-full .cinema-exit-btn.hud-visible,
+body.movie-cinema-full .cinema-exit-btn:hover {
+  opacity: 0.94 !important;
+  pointer-events: auto !important;
+}
+body.movie-cinema-full .cinema-exit-btn:hover {
+  background: #ffffff !important;
+  color: #09090d !important;
+}

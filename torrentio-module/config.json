@@ -1,0 +1,17 @@
+{
+  "addons": [
+    {
+      "id": "com.stremio.torrentio.addon",
+      "name": "Torrentio",
+      "version": "0.0.15",
+      "baseUrl": "https://torrentio.strem.fun",
+      "enabled": true
+    }
+  ],
+  "catalogBaseUrl": "https://v3-cinemeta.strem.io",
+  "downloadsDir": "./downloads",
+  "transcoder": {
+    "encoder": "auto",
+    "maxHeight": 1080
+  }
+}

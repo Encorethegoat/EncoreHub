@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Torrentio Browser Studio — 4K HDR / MKV In-Browser Streamer & Downloader</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+</head>
+<body>
+  <header class="navbar">
+    <div class="nav-left">
+      <button id="homeLogoBtn" class="logo-btn" title="Home">
+        <span class="logo-mark">▶</span>
+        <span class="logo-text">TORRENTIO<span>WEB</span></span>
+      </button>
+      <nav class="nav-links">
+        <button class="nav-pill active" data-view="discover">Discover</button>
+        <button class="nav-pill" data-view="movies">Movies</button>
+        <button class="nav-pill" data-view="series">Series</button>
+        <button class="nav-pill" data-view="downloads">Downloads & Library <span id="dlBadge" class="mini-count">0</span></button>
+        <button class="nav-pill" data-view="watchlist">Watchlist <span id="watchlistBadge" class="mini-count">0</span></button>
+      </nav>
+    </div>
+
+    <div class="nav-right">
+      <form id="searchForm" class="search-box">
+        <input id="searchInput" type="search" placeholder="Search movies, shows, IMDb (tt...), or magnet:..." autocomplete="off" />
+        <button type="submit" class="search-submit">Go</button>
+      </form>
+      <div id="encoderPill" class="engine-pill" title="Active FFmpeg HLS Transcoder">
+        <span class="s-dot"></span>
+        <span id="encoderText">Checking GPU...</span>
+      </div>
+      <div id="speedIndicator" class="engine-pill" title="torrent-stream engine speed">
+        <span id="speedText">Ready</span>
+      </div>
+      <button id="settingsBtn" class="icon-btn" title="Addons & Transcoder Settings">⚙ Settings</button>
+    </div>
+  </header>
+
+  <main id="appMain" class="main-wrap">
+    <section id="heroBanner" class="hero hidden">
+      <div id="heroBg" class="hero-bg"></div>
+      <div class="hero-gradient"></div>
+      <div class="hero-content">
+        <div class="hero-tags" id="heroTags"></div>
+        <h1 id="heroTitle">Loading...</h1>
+        <p id="heroDesc" class="hero-desc"></p>
+        <div class="hero-actions">
+          <button id="heroOpenBtn" class="btn primary lg">▶ Stream / Download</button>
+          <button id="heroWatchlistBtn" class="btn glass lg">+ Watchlist</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="searchSection" class="section hidden">
+      <div class="section-head">
+        <div>
+          <h2 id="searchHeading">Search Results</h2>
+          <p id="searchSub" class="muted"></p>
+        </div>
+        <div class="filter-group">
+          <button class="chip active" data-search-filter="all">All</button>
+          <button class="chip" data-search-filter="movie">Movies</button>
+          <button class="chip" data-search-filter="series">Series</button>
+          <button id="clearSearchBtn" class="chip danger">✕ Clear</button>
+        </div>
+      </div>
+      <div id="searchGrid" class="poster-grid"></div>
+    </section>
+
+    <section id="catalogContainer"></section>
+  </main>
+
+  <!-- Detail Modal + Built-In HLSv2 Browser Player -->
+  <div id="detailModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-sheet">
+      <button id="closeDetailBtn" class="modal-close" aria-label="Close">✕</button>
+
+      <div class="detail-hero">
+        <div id="detailBg" class="detail-bg"></div>
+        <div class="detail-bg-fade"></div>
+        <div class="detail-hero-inner">
+          <img id="detailPoster" class="detail-poster" alt="" />
+          <div class="detail-info">
+            <div class="detail-badges" id="detailBadges"></div>
+            <h2 id="detailTitle">Loading...</h2>
+            <p id="detailMetaLine" class="muted"></p>
+            <p id="detailOverview" class="detail-overview"></p>
+            <div id="detailCast" class="detail-cast muted"></div>
+            <div class="detail-actions">
+              <button id="detailWatchlistBtn" class="btn glass">+ Watchlist</button>
+              <a id="detailImdbLink" class="btn glass" href="#" target="_blank" rel="noopener">IMDb ↗</a>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="detail-body">
+        <!-- Episode Picker -->
+        <div id="episodeSection" class="episode-section hidden">
+          <div class="section-head compact">
+            <h3>Episodes</h3>
+            <select id="seasonSelect" class="select-input"></select>
+          </div>
+          <div id="episodeStrip" class="episode-strip"></div>
+        </div>
+
+        <!-- Built-In Browser HLSv2 / Direct Player -->
+        <div id="playerBox" class="player-box hidden">
+          <div class="player-header">
+            <div class="player-title-wrap">
+              <div class="player-title-row">
+                <strong id="playerTitle">Starting stream...</strong>
+                <span id="playerModeBadge" class="badge cyan">Connecting</span>
+                <span id="endsAtPill" class="badge green hidden">Ends at --:--</span>
+              </div>
+              <span id="playerStatsLine" class="muted mono">Connecting to 17 trackers & DHT...</span>
+            </div>
+            <div class="player-actions">
+              <select id="playerFileSelect" class="select-input hidden" title="Switch video file inside torrent"></select>
+              <select id="audioTrackSelect" class="select-input hidden" title="Switch audio track"></select>
+              <select id="subtitleSelect" class="select-input hidden" title="Subtitles"></select>
+              <select id="transcodeQualitySelect" class="select-input hidden" title="Transcode resolution">
+                <option value="1080">1080p Auto</option>
+                <option value="720">720p Fast</option>
+                <option value="0">Original Res</option>
+              </select>
+              <label class="btn sm" title="Load local .srt or .vtt file">
+                + SRT
+                <input id="localSubInput" type="file" accept=".srt,.vtt" hidden />
+              </label>
+              <button id="keepFullBtn" class="btn green sm hidden">⬇ Keep Full</button>
+              <a id="saveCopyBtn" class="btn sm hidden" href="#" download>💾 Save</a>
+              <button id="stopPlayerBtn" class="chip danger">✕ Stop</button>
+            </div>
+          </div>
+
+          <div class="video-frame">
+            <video id="videoPlayer" controls playsinline crossorigin="anonymous"></video>
+            <div id="playerOverlay" class="player-overlay hidden">
+              <div class="spinner"></div>
+              <p id="playerOverlayMsg">Connecting to BitTorrent swarm...</p>
+            </div>
+          </div>
+
+          <!-- Full-Movie Seek Timeline (allows jumping anywhere in a 2h HLS-transcoded 4K MKV!) -->
+          <div id="hlsSeekBarWrap" class="hls-seek-bar hidden">
+            <button id="jumpBackBtn" class="chip">-15s</button>
+            <button id="jumpFwdBtn" class="chip">+30s</button>
+            <span id="hlsTimeCur" class="mono muted">00:00</span>
+            <input id="hlsSeekSlider" type="range" min="0" max="100" value="0" step="1" />
+            <span id="hlsTimeTotal" class="mono muted">00:00</span>
+          </div>
+        </div>
+
+        <!-- Torrentio Stream List -->
+        <div class="streams-section">
+          <div class="section-head compact">
+            <div>
+              <h3 id="streamsHeading">Torrentio Streams (Auto Browser Playback + Download)</h3>
+              <p id="streamsStatus" class="muted">Querying installed Stremio addons...</p>
+            </div>
+            <div class="stream-controls">
+              <div id="qualityFilters" class="filter-group">
+                <button class="chip active" data-q="all">All</button>
+                <button class="chip" data-q="4k">4K</button>
+                <button class="chip" data-q="1080p">1080p</button>
+                <button class="chip" data-q="720p">720p</button>
+              </div>
+              <select id="streamSort" class="select-input">
+                <option value="seeders">Sort: Most Seeders</option>
+                <option value="default">Sort: Addon Order</option>
+                <option value="size_asc">Sort: Smallest Size</option>
+                <option value="size_desc">Sort: Largest Size</option>
+              </select>
+              <button id="refreshStreamsBtn" class="chip">↻ Refresh</button>
+            </div>
+          </div>
+          <div id="streamsList" class="streams-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-sheet small">
+      <button id="closeSettingsBtn" class="modal-close" aria-label="Close">✕</button>
+      <div class="settings-body">
+        <h2>Transcoder & Stremio Addons</h2>
+
+        <div class="settings-card">
+          <h3>FFmpeg HLSv2 Transcoder (4K HDR / HEVC / MKV / DDP5.1 Audio)</h3>
+          <p id="encoderSummary" class="muted" style="margin-top:0;">Detecting encoders...</p>
+          <div class="two-col">
+            <label class="field-label">
+              <span>Video Encoder</span>
+              <select id="encoderSelect" class="select-input"></select>
+            </label>
+            <label class="field-label">
+              <span>Default Transcode Max Resolution</span>
+              <select id="defaultHeightSelect" class="select-input">
+                <option value="1080">1080p (Fast & Crisp)</option>
+                <option value="720">720p (Ultra Fast)</option>
+                <option value="0">Original (4K if GPU NVENC)</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div class="settings-card">
+          <h3>Installed Stremio Addons (Torrentio Pre-Installed)</h3>
+          <div id="addonList" class="addon-list"></div>
+          <div class="add-addon-box">
+            <input id="newAddonName" type="text" placeholder="Optional label (auto-filled from manifest.json)" />
+            <input id="newAddonUrl" type="text" placeholder="https://torrentio.strem.fun/manifest.json" />
+            <div class="btn-row">
+              <button id="installAddonBtn" class="btn primary sm">Install Addon</button>
+              <a href="https://torrentio.strem.fun/configure" target="_blank" rel="noopener" class="btn glass sm">Configure Torrentio ↗</a>
+            </div>
+            <p id="addonMsg" class="muted" style="margin:0;"></p>
+          </div>
+        </div>
+
+        <div class="settings-card">
+          <h3>Engine & Transcoder Log</h3>
+          <pre id="engineLogsBox" class="mono" style="margin:0; max-height:130px; overflow:auto; font-size:0.74rem; color:#a1a1aa; white-space:pre-wrap;">Loading...</pre>
+        </div>
+
+        <div class="settings-footer">
+          <span id="runtimeInfo" class="muted"></span>
+          <button id="saveSettingsBtn" class="btn primary">Save Settings</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="./app.js"></script>
+</body>
+</html>

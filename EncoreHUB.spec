@@ -5,7 +5,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[('index.html', '.'), ('widget.html', '.'), ('assets', 'assets'), ('css', 'css'), ('js', 'js')],
+    datas=[('index.html', '.'), ('widget.html', '.'), ('assets', 'assets'), ('css', 'css'), ('js', 'js'), ('torrentio-module/engine.js', 'torrentio-module'), ('torrentio-module/sidecar.js', 'torrentio-module'), ('torrentio-module/client-sdk.js', 'torrentio-module'), ('torrentio-module/package.json', 'torrentio-module'), ('torrentio-module/manifest.json', 'torrentio-module'), ('torrentio-module/config.json', 'torrentio-module'), ('torrentio-module/public', 'torrentio-module/public')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

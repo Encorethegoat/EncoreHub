@@ -1,0 +1,16 @@
+{
+  "name": "encorehub-torrentio-module",
+  "version": "1.0.0",
+  "description": "Drop-in Torrentio + Stremio torrent-stream + Auto GPU/CPU FFmpeg HLSv2 module for ENCOREHUB",
+  "main": "engine.js",
+  "scripts": {
+    "sidecar": "node sidecar.js"
+  },
+  "dependencies": {
+    "torrent-stream": "^1.1.0",
+    "ffmpeg-static": "^5.2.0"
+  },
+  "engines": {
+    "node": ">=16.0.0"
+  }
+}

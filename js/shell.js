@@ -88,7 +88,46 @@
     $("musicRailNav").style.display = ws === "music" ? "flex" : "none";
     $("moviesRailNav").style.display = ws === "movies" ? "flex" : "none";
     $("lightModeBtn").style.display = ws === "music" ? "grid" : "none";
+    if (ws === "movies" && window.EncoreMovies && window.EncoreMovies.ensureLoaded) {
+      window.EncoreMovies.ensureLoaded();
+    }
   }
+
+
+  let osFullscreen = false;
+  let fsBusy = false;
+  async function setNativeFullscreen(mode = "toggle") {
+    if (fsBusy) return osFullscreen;
+    const wantBool = mode === "on" ? true : (mode === "off" ? false : !osFullscreen);
+    if (wantBool === osFullscreen) return osFullscreen;
+    fsBusy = true;
+    try {
+      if (window.EncoreAndroid && typeof window.EncoreAndroid.setFullscreen === "function") {
+        window.EncoreAndroid.setFullscreen(wantBool);
+        osFullscreen = wantBool;
+        return osFullscreen;
+      }
+      if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.set_fullscreen === "function") {
+        osFullscreen = Boolean(await window.pywebview.api.set_fullscreen(wantBool));
+        return osFullscreen;
+      }
+      if (wantBool && !document.fullscreenElement) await document.documentElement.requestFullscreen();
+      else if (!wantBool && document.fullscreenElement) await document.exitFullscreen();
+      osFullscreen = Boolean(document.fullscreenElement);
+    } catch {}
+    finally {
+      setTimeout(() => { fsBusy = false; }, 220);
+    }
+    return osFullscreen;
+  }
+
+  function onDomFullscreenChange() {
+    if (fsBusy) return;
+    const active = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+    if (active !== osFullscreen) setNativeFullscreen(active ? "on" : "off");
+  }
+  document.addEventListener("fullscreenchange", onDomFullscreenChange);
+  document.addEventListener("webkitfullscreenchange", onDomFullscreenChange);
 
   function onMovieStart() {
     if (state.pauseMusicOnMovie && window.EncoreMusic && window.EncoreMusic.pauseIfPlaying) {
@@ -207,11 +246,26 @@
         return;
       }
 
+      if (e.key === "F11") {
+        e.preventDefault();
+        if ($("playerBackdrop").classList.contains("open") && window.EncoreMovies && window.EncoreMovies.toggleCinemaFullscreen) {
+          window.EncoreMovies.toggleCinemaFullscreen();
+        } else {
+          setNativeFullscreen("toggle");
+        }
+        return;
+      }
+
       if (e.key === "Escape") {
+        if (document.body.classList.contains("movie-cinema-full") && window.EncoreMovies && window.EncoreMovies.exitCinemaFullscreen) {
+          window.EncoreMovies.exitCinemaFullscreen();
+          return;
+        }
         if ($("adConfirmBackdrop").classList.contains("open") && window.EncoreMovies) { window.EncoreMovies.closeConfirm(); return; }
         if ($("settingsBackdrop").classList.contains("open")) { $("settingsBackdrop").classList.remove("open"); return; }
         if ($("musicStageOverlay").style.display !== "none" && window.EncoreStages) { window.EncoreStages.close(); return; }
         if ($("playerBackdrop").classList.contains("open") && window.EncoreMovies) { window.EncoreMovies.closePlayer(); return; }
+        if (osFullscreen) { setNativeFullscreen("off"); return; }
       }
 
       if (typing) return;
@@ -224,6 +278,9 @@
       }
 
       const movieOpen = $("playerBackdrop").classList.contains("open");
+      if (movieOpen && window.EncoreTorrentio && window.EncoreTorrentio.handleKeydown) {
+        if (window.EncoreTorrentio.handleKeydown(e)) return;
+      }
       if (!movieOpen && window.EncoreMusic && (state.workspace === "music" || $("musicStageOverlay").style.display !== "none")) {
         if (e.code === "Space") { e.preventDefault(); window.EncoreMusic.togglePlay(); }
         else if ((e.ctrlKey || e.metaKey) && e.key === "ArrowRight") { e.preventDefault(); window.EncoreMusic.nextTrack(); }
@@ -240,6 +297,7 @@
     escapeHtml, showToast, switchWorkspace, cycleFont,
     getCurrentFontName: () => (FONTS[state.fontIdx] || FONTS[0]).name,
     onMovieStart,
+    setNativeFullscreen,
     getWorkspace: () => state.workspace
   };
 

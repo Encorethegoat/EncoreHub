@@ -1,7 +1,9 @@
+import atexit
 import base64
 import collections
 import gzip
 import hashlib
+import http.client
 import json
 import mimetypes
 import os
@@ -16,6 +18,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
@@ -75,6 +78,11 @@ _stream_tokens = collections.OrderedDict()
 _cache_lock = threading.Lock()
 _state_lock = threading.Lock()
 WIDGET_OPENER = None
+FULLSCREEN_HANDLER = None
+TORRENTIO_PORT = 0
+TORRENTIO_STATUS_FN = None
+TORRENTIO_MANAGER = None
+SERVER_LAN_URL = ''
 
 _now_playing_state = {
     "track": None,
@@ -818,6 +826,263 @@ def download_track_offline(body):
     return {"ok": True, "sizeBytes": written}
 
 
+
+# ==================== PLAYLIST IMPORTER (SPOTIFY + YOUTUBE MUSIC — ZERO API KEYS) ====================
+
+def _parse_spotify_embed_tracks(html_text):
+    name = ""
+    cover = ""
+    tracks = []
+
+    # 1. Primary: Spotify Embed Next.js __NEXT_DATA__ JSON (ships up to 100 tracks cleanly!)
+    m = re.search(r'<script[^>]*id="__NEXT_DATA__"[^>]*>([\s\S]*?)</script>', html_text, flags=re.I)
+    if m:
+        try:
+            data = json.loads(m.group(1))
+            entity = (
+                data.get("props", {})
+                .get("pageProps", {})
+                .get("state", {})
+                .get("data", {})
+                .get("entity", {})
+            )
+            if isinstance(entity, dict):
+                name = str(entity.get("name") or entity.get("title") or "").strip()
+                vi = entity.get("visualIdentity") or {}
+                imgs = vi.get("image") or (entity.get("coverArt") or {}).get("sources") or []
+                if isinstance(imgs, list) and imgs:
+                    cover = str(imgs[0].get("url") or "")
+                tlist = entity.get("trackList") or []
+                for item in tlist:
+                    if not isinstance(item, dict):
+                        continue
+                    title = str(item.get("title") or "").strip()
+                    artist = str(item.get("subtitle") or "").replace("\u00a0", " ").strip()
+                    dur_ms = int(item.get("duration") or 0)
+                    dur_sec = round(dur_ms / 1000.0) if dur_ms > 1000 else dur_ms
+                    t_art = cover
+                    if title:
+                        tracks.append({
+                            "id": f"sp_{hashlib.md5(f'{title}|{artist}'.encode('utf-8')).hexdigest()[:10]}",
+                            "videoId": "",
+                            "title": title,
+                            "artist": artist or "Unknown Artist",
+                            "album": name if entity.get("type") == "album" else "",
+                            "duration": dur_sec,
+                            "art": t_art,
+                            "artThumb": t_art,
+                        })
+        except Exception:
+            pass
+
+    # 2. Fallback: base64 / URL-encoded resource state script inside older Spotify embeds
+    if not tracks:
+        m2 = re.search(r'<script[^>]*id="initial-state"[^>]*>([\s\S]*?)</script>', html_text, flags=re.I)
+        if m2:
+            try:
+                raw_b64 = m2.group(1).strip()
+                decoded = json.loads(base64.b64decode(raw_b64).decode("utf-8", errors="replace"))
+                ent = decoded.get("data", {}).get("entity", {})
+                if not name:
+                    name = str(ent.get("name") or ent.get("title") or "").strip()
+                for item in (ent.get("trackList") or []):
+                    title = str(item.get("title") or "").strip()
+                    artist = str(item.get("subtitle") or "").replace("\u00a0", " ").strip()
+                    dur_ms = int(item.get("duration") or 0)
+                    if title:
+                        tracks.append({
+                            "id": f"sp_{hashlib.md5(f'{title}|{artist}'.encode('utf-8')).hexdigest()[:10]}",
+                            "videoId": "",
+                            "title": title,
+                            "artist": artist or "Unknown Artist",
+                            "album": "",
+                            "duration": round(dur_ms / 1000.0) if dur_ms > 1000 else dur_ms,
+                            "art": cover,
+                            "artThumb": cover,
+                        })
+            except Exception:
+                pass
+
+    return name, cover, tracks
+
+
+def _import_spotify_url(raw_url):
+    m = re.search(r"open\.spotify\.com/(?:intl-[a-z-]+/)?(playlist|album|track)/([A-Za-z0-9]+)", raw_url, flags=re.I)
+    if not m:
+        raise ValueError("Invalid Spotify link — paste a public Spotify playlist, album, or track URL")
+    kind, sid = m.group(1).lower(), m.group(2)
+    embed_url = f"https://open.spotify.com/embed/{kind}/{sid}"
+    _, _, raw = http_request(
+        embed_url,
+        headers={"User-Agent": WEB_UA, "Accept": "text/html,application/xhtml+xml", "Accept-Language": "en-US,en;q=0.9"},
+        timeout=12,
+    )
+    html_text = raw.decode("utf-8", errors="replace")
+    name, cover, tracks = _parse_spotify_embed_tracks(html_text)
+
+    # Single track fallback
+    if kind == "track" and not tracks:
+        try:
+            oe = http_get_json(f"https://open.spotify.com/oembed?url={urllib.parse.quote(raw_url)}", timeout=6)
+            if oe and oe.get("title"):
+                name = oe.get("title")
+                cover = oe.get("thumbnail_url") or ""
+                tracks.append({
+                    "id": f"sp_{sid[:10]}", "videoId": "", "title": name, "artist": "Spotify",
+                    "album": "", "duration": 0, "art": cover, "artThumb": cover,
+                })
+        except Exception:
+            pass
+
+    if not tracks:
+        raise ValueError("Could not read tracks from Spotify — make sure the playlist is set to Public")
+
+    return {
+        "ok": True,
+        "source": "Spotify",
+        "id": f"sp_{kind}_{sid}",
+        "name": name or "Spotify Playlist",
+        "cover": cover or (tracks[0].get("art") if tracks else ""),
+        "tracks": tracks,
+    }
+
+
+def _import_youtube_playlist(raw_url):
+    m = re.search(r"[?&]list=([A-Za-z0-9_-]+)", raw_url)
+    if not m:
+        raise ValueError("Invalid YouTube / YT Music playlist link (missing ?list=...)")
+    list_id = m.group(1)
+    browse_id = list_id if list_id.startswith("VL") else f"VL{list_id}"
+
+    name = ""
+    cover = ""
+    tracks = []
+    seen = set()
+
+    # 1. Try YouTube Music Innertube browse API first (gives clean official song titles, artists, square art)
+    try:
+        payload = {
+            "context": {
+                "client": {
+                    "clientName": "WEB_REMIX",
+                    "clientVersion": "1.20241120.01.00",
+                    "hl": "en",
+                    "gl": "IN",
+                }
+            },
+            "browseId": browse_id,
+        }
+        data = http_post_json(
+            "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false",
+            payload,
+            headers={"User-Agent": WEB_UA, "Origin": "https://music.youtube.com", "Referer": "https://music.youtube.com/"},
+            timeout=10,
+        )
+        # Extract playlist header title & cover
+        hdr = (data.get("header") or {}).get("musicDetailHeaderRenderer") or (data.get("header") or {}).get("musicEditablePlaylistDetailHeaderRenderer", {}).get("header", {}).get("musicDetailHeaderRenderer") or {}
+        if hdr:
+            name = _extract_runs(hdr.get("title"))
+            thumbs = ((hdr.get("thumbnail") or {}).get("croppedSquareThumbnailRenderer") or {}).get("thumbnail", {}).get("thumbnails") or []
+            if thumbs:
+                cover = str(thumbs[-1].get("url") or "")
+        # Also check responsive header in newer YTM responses
+        if not name:
+            def _find_hdr(node):
+                nonlocal name, cover
+                if name or node is None:
+                    return
+                if isinstance(node, dict):
+                    rh = node.get("musicResponsiveHeaderRenderer")
+                    if isinstance(rh, dict):
+                        name = _extract_runs(rh.get("title"))
+                        th = ((rh.get("thumbnail") or {}).get("musicThumbnailRenderer") or {}).get("thumbnail", {}).get("thumbnails") or []
+                        if th:
+                            cover = str(th[-1].get("url") or "")
+                        return
+                    for v in node.values():
+                        if isinstance(v, (dict, list)):
+                            _find_hdr(v)
+                elif isinstance(node, list):
+                    for it in node:
+                        _find_hdr(it)
+            _find_hdr(data)
+
+        _walk_ytm_search(data, tracks, seen, 150)
+    except Exception:
+        pass
+
+    # 2. Fallback: scrape public YouTube playlist HTML ytInitialData (handles standard PL... playlists too!)
+    if not tracks:
+        try:
+            _, _, raw = http_request(
+                f"https://www.youtube.com/playlist?list={urllib.parse.quote(list_id)}",
+                headers={"User-Agent": WEB_UA, "Accept-Language": "en-US,en;q=0.9"},
+                timeout=10,
+            )
+            html_txt = raw.decode("utf-8", errors="ignore")
+            m_init = re.search(r"var ytInitialData\s*=\s*(\{[\s\S]*?\});\s*</script>", html_txt)
+            if m_init:
+                yt_data = json.loads(m_init.group(1))
+                if not name:
+                    name = str((yt_data.get("metadata") or {}).get("playlistMetadataRenderer", {}).get("title") or "").strip()
+                stack = [yt_data]
+                while stack and len(tracks) < 150:
+                    cur = stack.pop()
+                    if isinstance(cur, dict):
+                        pvr = cur.get("playlistVideoRenderer")
+                        if isinstance(pvr, dict):
+                            vid = str(pvr.get("videoId") or "")
+                            if vid and re.fullmatch(r"[A-Za-z0-9_-]{11}", vid) and vid not in seen:
+                                seen.add(vid)
+                                t_title = _extract_runs(pvr.get("title"))
+                                t_artist = re.sub(r"\s*-\s*Topic$", "", _extract_runs(pvr.get("shortBylineText")), flags=re.I)
+                                dur_sec = int(pvr.get("lengthSeconds") or 0) or _parse_duration_str(_extract_runs(pvr.get("lengthText")))
+                                art = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+                                if t_title:
+                                    tracks.append({
+                                        "id": f"yt_{vid}",
+                                        "videoId": vid,
+                                        "title": t_title,
+                                        "artist": t_artist or "YouTube Music",
+                                        "album": "",
+                                        "duration": dur_sec,
+                                        "art": art,
+                                        "artThumb": art,
+                                        "url": f"https://music.youtube.com/watch?v={vid}",
+                                    })
+                            continue
+                        for v in cur.values():
+                            if isinstance(v, (dict, list)):
+                                stack.append(v)
+                    elif isinstance(cur, list):
+                        for i in range(len(cur) - 1, -1, -1):
+                            stack.append(cur[i])
+        except Exception:
+            pass
+
+    if not tracks:
+        raise ValueError("Could not load playlist — make sure the YouTube / YT Music playlist is Public or Unlisted")
+
+    return {
+        "ok": True,
+        "source": "YouTube Music",
+        "id": f"ytpl_{list_id}",
+        "name": name or "YouTube Music Playlist",
+        "cover": cover or (tracks[0].get("art") if tracks else ""),
+        "tracks": tracks,
+    }
+
+
+def import_external_playlist(raw_url):
+    u = str(raw_url or "").strip()
+    if not u:
+        raise ValueError("Paste a Spotify or YouTube Music playlist URL")
+    if "spotify.com" in u.lower():
+        return _import_spotify_url(u)
+    if "youtube.com" in u.lower() or "youtu.be" in u.lower() or "list=" in u.lower():
+        return _import_youtube_playlist(u)
+    raise ValueError("Unsupported URL — paste a public Spotify or YouTube Music playlist link")
+
 # ==================== 3. 6-TIER ALBUM-AWARE THIRD-PARTY SYNCED LYRICS ====================
 
 _STOP_WORDS = {"the", "a", "an", "of", "and", "feat", "ft", "with", "x", "dj", "mc"}
@@ -1242,13 +1507,442 @@ def handle_tmdb(q):
 
 # ==================== 5. HTTP HANDLER (Range Streaming Proxy + All APIs) ====================
 
+
+# ==================== ZERO-TOUCH AUTOMATIC TORRENTIO + PORTABLE NODE.JS INSTALLER ====================
+
+def _parse_node_major(node_exe):
+    try:
+        cf = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        p = subprocess.run([node_exe, "-v"], capture_output=True, text=True, timeout=4, creationflags=cf)
+        if p.returncode == 0:
+            m = re.search(r"v(\d+)\.", p.stdout.strip())
+            if m:
+                return int(m.group(1))
+    except Exception:
+        pass
+    return 0
+
+
+class TorrentioRuntimeManager:
+    """Fully self-bootstrapping Torrentio sidecar:
+    1) Syncs bundled torrentio-module into writable %LOCALAPPDATA%\\EncoreHUB\\torrentio-module
+    2) Auto-downloads portable Node.js LTS on Windows if Node >= 18 isn't already installed
+    3) Auto-runs `npm install` (torrent-stream + ffmpeg-static) silently in background
+    4) Hot-starts sidecar.js live — ZERO manual setup, ZERO CMD commands, ZERO restarts!
+    """
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.proc = None
+        self.port = 0
+        self.installing = False
+        self.phase = "idle"
+        self.progress = 0
+        self.message = "Initializing Torrentio engine..."
+        self.last_error = ""
+        self.node_bin = ""
+        self.runtime_dir = os.path.join(DATA_DIR, "runtime")
+        self.portable_node_dir = os.path.join(self.runtime_dir, "node")
+        self.work_mod_dir = os.path.join(DATA_DIR, "torrentio-module")
+        self.downloads_dir = os.path.join(DATA_DIR, "movie_downloads")
+        self.config_path = os.path.join(DATA_DIR, "torrentio_config.json")
+        os.makedirs(self.downloads_dir, exist_ok=True)
+        os.makedirs(self.runtime_dir, exist_ok=True)
+        atexit.register(self.stop)
+
+    def _set_state(self, phase=None, progress=None, message=None, error=None, installing=None):
+        with self.lock:
+            if phase is not None:
+                self.phase = phase
+            if progress is not None:
+                self.progress = int(progress)
+            if message is not None:
+                self.message = str(message)
+            if error is not None:
+                self.last_error = str(error)
+            if installing is not None:
+                self.installing = bool(installing)
+        with _cache_lock:
+            _cache.pop("__tstatus__", None)
+
+    def _find_bundled_module_dir(self):
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
+        candidates = [
+            os.path.join(exe_dir, "torrentio-module"),
+            os.path.join(ROOT_DIR, "torrentio-module"),
+            os.path.join(os.getcwd(), "torrentio-module"),
+            self.work_mod_dir,
+        ]
+        for d in candidates:
+            if d and os.path.isfile(os.path.join(d, "sidecar.js")):
+                return d
+        return None
+
+    def _sync_module_files(self):
+        src_dir = self._find_bundled_module_dir()
+        if not src_dir:
+            raise RuntimeError("torrentio-module folder is missing next to EncoreHUB")
+        os.makedirs(self.work_mod_dir, exist_ok=True)
+
+        # If source folder already has node_modules (e.g. dev folder), run directly or sync into work_mod_dir
+        src_has_deps = (
+            os.path.isdir(os.path.join(src_dir, "node_modules", "torrent-stream"))
+            and os.path.isdir(os.path.join(src_dir, "node_modules", "ffmpeg-static"))
+        )
+        if src_has_deps and os.path.abspath(src_dir) != os.path.abspath(self.work_mod_dir):
+            # Prefer the pre-installed torrentio-module folder built by build_exe.bat directly (0ms boot!)
+            self.work_mod_dir = src_dir
+        elif os.path.abspath(src_dir) != os.path.abspath(self.work_mod_dir):
+            # Copy source files cleanly while preserving existing node_modules/ and downloads/
+            for rel in ("engine.js", "sidecar.js", "client-sdk.js", "package.json", "manifest.json", "config.json"):
+                sp = os.path.join(src_dir, rel)
+                if os.path.isfile(sp):
+                    shutil.copy2(sp, os.path.join(self.work_mod_dir, rel))
+            pub_src = os.path.join(src_dir, "public")
+            pub_dst = os.path.join(self.work_mod_dir, "public")
+            if os.path.isdir(pub_src):
+                os.makedirs(pub_dst, exist_ok=True)
+                for fn in os.listdir(pub_src):
+                    sp = os.path.join(pub_src, fn)
+                    if os.path.isfile(sp):
+                        shutil.copy2(sp, os.path.join(pub_dst, fn))
+
+        if not os.path.isfile(self.config_path):
+            default_cfg = os.path.join(self.work_mod_dir, "config.json")
+            if os.path.isfile(default_cfg):
+                try:
+                    shutil.copy2(default_cfg, self.config_path)
+                except Exception:
+                    pass
+
+    def _find_node(self):
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
+        candidates = [
+            os.path.join(exe_dir, "runtime", "node", "node.exe" if os.name == "nt" else "bin/node"),
+            os.path.join(os.getcwd(), "runtime", "node", "node.exe" if os.name == "nt" else "bin/node"),
+            os.path.join(self.portable_node_dir, "node.exe" if os.name == "nt" else "bin/node"),
+            shutil.which("node"),
+            r"C:\Program Files\nodejs\node.exe",
+            r"C:\Program Files (x86)\nodejs\node.exe",
+            os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "nodejs", "node.exe"),
+            os.path.join(os.environ.get("NVM_SYMLINK", ""), "node.exe"),
+        ]
+        seen = set()
+        for c in candidates:
+            if not c:
+                continue
+            ac = os.path.abspath(c)
+            if ac in seen or not os.path.isfile(ac):
+                continue
+            seen.add(ac)
+            if _parse_node_major(ac) >= 18:
+                return ac
+        return None
+
+    def _ensure_node(self):
+        found = self._find_node()
+        if found:
+            self.node_bin = found
+            return found
+
+        if os.name != "nt":
+            raise RuntimeError("Node.js 18+ not found in PATH — install nodejs via your package manager")
+
+        self._set_state(phase="downloading_node", progress=10, message="Downloading portable Node.js LTS (first time only)...")
+
+        versions_to_try = []
+        try:
+            idx_list = http_get_json("https://nodejs.org/dist/index.json", timeout=10)
+            if isinstance(idx_list, list):
+                for entry in idx_list:
+                    if isinstance(entry, dict) and entry.get("lts") and "win-x64-zip" in (entry.get("files") or []):
+                        ver = str(entry.get("version") or "").strip()
+                        if ver.startswith("v"):
+                            versions_to_try.append(ver)
+                            if len(versions_to_try) >= 2:
+                                break
+        except Exception:
+            pass
+        for fb in ("v22.14.0", "v22.12.0", "v20.18.3"):
+            if fb not in versions_to_try:
+                versions_to_try.append(fb)
+
+        zip_path = os.path.join(self.runtime_dir, "node_portable.zip")
+        downloaded = False
+        last_err = None
+
+        for ver in versions_to_try:
+            dl_url = f"https://nodejs.org/dist/{ver}/node-{ver}-win-x64.zip"
+            self._set_state(message=f"Downloading portable Node.js {ver} (~30 MB)...")
+            try:
+                req = urllib.request.Request(dl_url, headers={"User-Agent": WEB_UA})
+                with urllib.request.urlopen(req, timeout=90, context=_ssl_ctx) as resp:
+                    total = int(resp.headers.get("Content-Length") or 0)
+                    got = 0
+                    with open(zip_path, "wb") as out_f:
+                        while True:
+                            chunk = resp.read(65536)
+                            if not chunk:
+                                break
+                            out_f.write(chunk)
+                            got += len(chunk)
+                            if total > 0:
+                                pct = 10 + int((got / total) * 38)
+                                mb_got = got / (1024 * 1024)
+                                mb_tot = total / (1024 * 1024)
+                                self._set_state(progress=min(48, pct), message=f"Downloading Node.js {ver} ({mb_got:.1f} / {mb_tot:.1f} MB)...")
+                if os.path.isfile(zip_path) and os.path.getsize(zip_path) > 10_000_000:
+                    downloaded = True
+                    break
+            except Exception as e:
+                last_err = e
+                try:
+                    os.remove(zip_path)
+                except Exception:
+                    pass
+
+        if not downloaded:
+            raise RuntimeError(f"Could not download portable Node.js ({last_err})")
+
+        self._set_state(phase="extracting_node", progress=50, message="Extracting portable Node.js runtime...")
+        tmp_extract = os.path.join(self.runtime_dir, "node_extract_tmp")
+        try:
+            if os.path.exists(tmp_extract):
+                shutil.rmtree(tmp_extract, ignore_errors=True)
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                zf.extractall(tmp_extract)
+            top_entries = [os.path.join(tmp_extract, x) for x in os.listdir(tmp_extract)]
+            inner_dir = next((p for p in top_entries if os.path.isdir(p) and os.path.isfile(os.path.join(p, "node.exe"))), tmp_extract)
+            if os.path.exists(self.portable_node_dir):
+                shutil.rmtree(self.portable_node_dir, ignore_errors=True)
+            shutil.move(inner_dir, self.portable_node_dir)
+        finally:
+            try:
+                os.remove(zip_path)
+            except Exception:
+                pass
+            try:
+                if os.path.exists(tmp_extract):
+                    shutil.rmtree(tmp_extract, ignore_errors=True)
+            except Exception:
+                pass
+
+        node_exe = os.path.join(self.portable_node_dir, "node.exe")
+        if not os.path.isfile(node_exe):
+            raise RuntimeError("Portable Node.js extraction failed")
+        self.node_bin = node_exe
+        return node_exe
+
+    def _is_deps_installed(self):
+        nm = os.path.join(self.work_mod_dir, "node_modules")
+        return os.path.isdir(os.path.join(nm, "torrent-stream")) and os.path.isdir(os.path.join(nm, "ffmpeg-static"))
+
+    def _ensure_dependencies(self, node_exe):
+        if self._is_deps_installed():
+            return
+        self._set_state(phase="installing_deps", progress=58, message="Installing Torrentio P2P & FFmpeg HLSv2 engine (one-time setup)...")
+        node_dir = os.path.dirname(os.path.abspath(node_exe))
+        env = dict(os.environ)
+        env["PATH"] = node_dir + os.pathsep + env.get("PATH", "")
+
+        # Prefer invoking npm-cli.js directly via node.exe (avoids cmd.exe quoting issues with spaces in paths!)
+        npm_cli_candidates = [
+            os.path.join(node_dir, "node_modules", "npm", "bin", "npm-cli.js"),
+            os.path.join(os.path.dirname(node_dir), "lib", "node_modules", "npm", "bin", "npm-cli.js"),
+        ]
+        npm_cli = next((p for p in npm_cli_candidates if os.path.isfile(p)), None)
+        if npm_cli:
+            cmd = [node_exe, npm_cli, "install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"]
+        else:
+            npm_bin = os.path.join(node_dir, "npm.cmd" if os.name == "nt" else "npm")
+            if not os.path.isfile(npm_bin):
+                npm_bin = shutil.which("npm.cmd" if os.name == "nt" else "npm") or "npm"
+            cmd = [npm_bin, "install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"]
+
+        cf = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.Popen(
+            cmd,
+            cwd=self.work_mod_dir,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            creationflags=cf,
+        )
+        # Smooth progress ramp while npm downloads torrent-stream + ffmpeg-static (~15-40s)
+        prog = 60
+        out_lines = []
+        while proc.poll() is None:
+            prog = min(88, prog + 2)
+            self._set_state(progress=prog, message="Installing Torrentio P2P & FFmpeg HLSv2 (fetching packages)...")
+            time.sleep(1.2)
+        try:
+            rem = proc.stdout.read() if proc.stdout else ""
+            if rem:
+                out_lines.append(rem.strip())
+        except Exception:
+            pass
+        if proc.returncode != 0 or not self._is_deps_installed():
+            tail = " ".join(out_lines)[-240:]
+            raise RuntimeError(f"npm install failed (code {proc.returncode}): {tail or 'check internet connection'}")
+
+    def _launch_sidecar(self, node_exe):
+        global TORRENTIO_PORT
+        self.stop()
+        self._set_state(phase="starting", progress=92, message="Starting Torrentio P2P + GPU HLSv2 engine...")
+        port = find_open_port(17070, max_tries=40)
+        node_dir = os.path.dirname(os.path.abspath(node_exe))
+        env = dict(os.environ)
+        env["PATH"] = node_dir + os.pathsep + env.get("PATH", "")
+
+        cmd = [
+            node_exe,
+            os.path.join(self.work_mod_dir, "sidecar.js"),
+            "--host", "127.0.0.1",
+            "--port", str(port),
+            "--prefix", "/torrentio",
+            "--downloads", self.downloads_dir,
+            "--config", self.config_path,
+        ]
+        cf = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        self.proc = subprocess.Popen(
+            cmd,
+            cwd=self.work_mod_dir,
+            env=env,
+            stdout=subprocess.DEVNULL if getattr(sys, "frozen", False) else None,
+            stderr=subprocess.DEVNULL if getattr(sys, "frozen", False) else None,
+            creationflags=cf,
+        )
+        self.port = port
+
+        # Wait up to 15s for sidecar HTTP health check before advertising port
+        health_url = f"http://127.0.0.1:{port}/torrentio/api/health"
+        for _ in range(50):
+            if self.proc.poll() is not None:
+                self.port = 0
+                TORRENTIO_PORT = 0
+                raise RuntimeError(f"Torrentio sidecar exited unexpectedly (code {self.proc.returncode})")
+            try:
+                with urllib.request.urlopen(health_url, timeout=0.8) as r:
+                    if r.status == 200:
+                        TORRENTIO_PORT = port
+                        self._set_state(phase="ready", progress=100, message="Torrentio engine ready!", error="", installing=False)
+                        return True
+            except Exception:
+                time.sleep(0.3)
+
+        self.stop()
+        raise RuntimeError("Torrentio sidecar timed out during startup")
+
+    def ensure_running_async(self, force_retry=False):
+        with self.lock:
+            if self.installing:
+                return False
+            alive = bool(self.proc and self.proc.poll() is None and self.port > 0)
+            if alive and not force_retry:
+                return False
+            self.installing = True
+            self.last_error = ""
+            self.phase = "checking"
+            self.progress = 5
+            self.message = "Checking Torrentio runtime..."
+        with _cache_lock:
+            _cache.pop("__tstatus__", None)
+
+        def _worker():
+            try:
+                self._sync_module_files()
+                node_exe = self._ensure_node()
+                self._ensure_dependencies(node_exe)
+                self._launch_sidecar(node_exe)
+            except Exception as e:
+                self._set_state(phase="error", progress=0, message="", error=str(e), installing=False)
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return True
+
+    def status(self):
+        with self.lock:
+            alive = bool(self.proc and self.proc.poll() is None and self.port > 0)
+            return {
+                "running": alive,
+                "port": self.port if alive else 0,
+                "installing": self.installing,
+                "phase": "ready" if alive else self.phase,
+                "progress": 100 if alive else self.progress,
+                "message": "Torrentio engine ready" if alive else self.message,
+                "nodeFound": bool(self.node_bin or self._find_node()),
+                "installed": self._is_deps_installed(),
+                "downloadsDir": self.downloads_dir,
+                "error": "" if (alive or self.installing) else self.last_error,
+            }
+
+    def prepare_for_build(self, project_dir):
+        """Run during build_exe.bat: ensures Node.js 18+ (local portable if missing) + torrent-stream + ffmpeg-static are pre-installed."""
+        project_dir = os.path.abspath(project_dir)
+        mod_dir = os.path.join(project_dir, "torrentio-module")
+        if not os.path.isfile(os.path.join(mod_dir, "package.json")):
+            raise RuntimeError(f"torrentio-module/package.json not found in {project_dir}")
+
+        self.runtime_dir = os.path.join(project_dir, "runtime")
+        self.portable_node_dir = os.path.join(self.runtime_dir, "node")
+        self.work_mod_dir = mod_dir
+        os.makedirs(self.runtime_dir, exist_ok=True)
+
+        print("[Torrentio Build] Checking Node.js 18+ runtime...", flush=True)
+        node_exe = self._find_node()
+        if node_exe:
+            print(f"[Torrentio Build] Using Node.js: {node_exe}", flush=True)
+        else:
+            print("[Torrentio Build] Node.js 18+ not found — downloading portable Node.js LTS...", flush=True)
+            node_exe = self._ensure_node()
+            print(f"[Torrentio Build] Portable Node.js ready: {node_exe}", flush=True)
+
+        if self._is_deps_installed():
+            print("[Torrentio Build] torrent-stream & ffmpeg-static already installed!", flush=True)
+        else:
+            print("[Torrentio Build] Installing torrent-stream & ffmpeg-static into torrentio-module...", flush=True)
+            self._ensure_dependencies(node_exe)
+            print("[Torrentio Build] Torrentio dependencies installed!", flush=True)
+
+        # Verify require('torrent-stream') and require('ffmpeg-static') actually work
+        cf = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        chk = subprocess.run(
+            [node_exe, "-e", "require('torrent-stream'); const ff = require('ffmpeg-static'); console.log('VERIFIED:', ff);"],
+            cwd=mod_dir,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            creationflags=cf,
+        )
+        if chk.returncode != 0:
+            raise RuntimeError(f"Torrentio module verification failed: {chk.stderr or chk.stdout}")
+        print(f"[Torrentio Build] {chk.stdout.strip()}", flush=True)
+        return True
+
+    def stop(self):
+        global TORRENTIO_PORT
+        TORRENTIO_PORT = 0
+        self.port = 0
+        if self.proc and self.proc.poll() is None:
+            try:
+                self.proc.terminate()
+                self.proc.wait(timeout=3)
+            except Exception:
+                try:
+                    self.proc.kill()
+                except Exception:
+                    pass
+        self.proc = None
+
+
 class EncoreHubHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=ROOT_DIR, **kwargs)
 
     def end_headers(self):
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Range")
         super().end_headers()
 
@@ -1483,11 +2177,106 @@ class EncoreHubHandler(SimpleHTTPRequestHandler):
         except Exception:
             return
 
+
+    def _proxy_torrentio(self, method):
+        port = TORRENTIO_PORT
+        if not port:
+            self._send_json({"ok": False, "offline": True, "error": "Torrentio engine is not running"}, 503)
+            return
+        body = None
+        cl_hdr = self.headers.get("Content-Length")
+        if cl_hdr and cl_hdr.isdigit():
+            ln = int(cl_hdr)
+            if 0 < ln <= 10 * 1024 * 1024:
+                body = self.rfile.read(ln)
+        fwd_headers = {}
+        for h in ("Content-Type", "Range", "Accept", "Accept-Encoding", "If-None-Match", "If-Modified-Since"):
+            v = self.headers.get(h)
+            if v:
+                fwd_headers[h] = v
+        conn = None
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=45)
+            conn.request(method, self.path, body=body, headers=fwd_headers)
+            resp = conn.getresponse()
+            self.send_response(resp.status, resp.reason)
+            hop_by_hop = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers", "transfer-encoding", "upgrade", "access-control-allow-origin", "access-control-allow-methods", "access-control-allow-headers"}
+            for k, v in resp.getheaders():
+                if k.lower() not in hop_by_hop:
+                    self.send_header(k, v)
+            self.end_headers()
+            if method != "HEAD":
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    try:
+                        self.wfile.write(chunk)
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                        break
+        except Exception as e:
+            try:
+                self._send_json({"ok": False, "offline": True, "error": f"Torrentio proxy error: {e}"}, 502)
+            except Exception:
+                pass
+        finally:
+            if conn:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    def do_HEAD(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path == "/torrentio" or parsed.path.startswith("/torrentio/"):
+            self._proxy_torrentio("HEAD")
+            return
+        super().do_HEAD()
+
+    def do_DELETE(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path == "/torrentio" or parsed.path.startswith("/torrentio/"):
+            self._proxy_torrentio("DELETE")
+            return
+        self._send_json({"error": "Not found"}, 404)
+
     def do_GET(self):
         parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path == "/torrentio" or parsed.path.startswith("/torrentio/"):
+            self._proxy_torrentio("GET")
+            return
         q = dict(urllib.parse.parse_qsl(parsed.query, keep_blank_values=True))
 
         try:
+            if parsed.path == "/api/torrentio/status":
+                cached_st = _lru_get(_cache, "__tstatus__", ttl=0.7 if (TORRENTIO_MANAGER and TORRENTIO_MANAGER.installing) else 2.5)
+                if cached_st is not None:
+                    self._send_json(cached_st)
+                    return
+                info = TORRENTIO_STATUS_FN() if callable(TORRENTIO_STATUS_FN) else {
+                    "running": bool(TORRENTIO_PORT),
+                    "port": TORRENTIO_PORT,
+                    "nodeFound": bool(TORRENTIO_PORT),
+                    "installed": bool(TORRENTIO_PORT),
+                }
+                health = None
+                if TORRENTIO_PORT:
+                    try:
+                        health = http_get_json(f"http://127.0.0.1:{TORRENTIO_PORT}/torrentio/api/health", timeout=1.4)
+                    except Exception:
+                        health = None
+                health_ok = bool(health and (health.get("ok") is True or health.get("status") == "ok"))
+                out_st = {
+                    **info,
+                    "ready": health_ok,
+                    "health": health,
+                    "mountPrefix": "/torrentio",
+                    "directUrl": f"http://127.0.0.1:{TORRENTIO_PORT}/torrentio" if (TORRENTIO_PORT and health_ok) else "",
+                    "lanUrl": SERVER_LAN_URL,
+                }
+                _lru_set(_cache, "__tstatus__", out_st, max_entries=260)
+                self._send_json(out_st)
+                return
             if parsed.path == "/api/tmdb":
                 self._send_json(handle_tmdb(q))
                 return
@@ -1543,6 +2332,15 @@ class EncoreHubHandler(SimpleHTTPRequestHandler):
                 with _state_lock:
                     snap = dict(_now_playing_state)
                 self._send_json(snap)
+                return
+
+            if parsed.path == "/api/window/fullscreen":
+                mode = (q.get("mode") or "toggle").lower()
+                if callable(FULLSCREEN_HANDLER):
+                    is_fs = FULLSCREEN_HANDLER(mode)
+                    self._send_json({"ok": True, "fullscreen": bool(is_fs)})
+                else:
+                    self._send_json({"ok": False, "fullscreen": False})
                 return
 
             if parsed.path == "/api/widget/open":
@@ -1658,7 +2456,21 @@ class EncoreHubHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path == "/torrentio" or parsed.path.startswith("/torrentio/"):
+            self._proxy_torrentio("POST")
+            return
         try:
+            if parsed.path == "/api/torrentio/setup":
+                if TORRENTIO_MANAGER is not None:
+                    started = TORRENTIO_MANAGER.ensure_running_async(force_retry=True)
+                    self._send_json({"ok": True, "started": started, **TORRENTIO_MANAGER.status()})
+                else:
+                    self._send_json({"ok": False, "error": "Torrentio manager unavailable"}, 500)
+                return
+            if parsed.path == "/api/music/import-playlist":
+                body = self._read_json()
+                self._send_json(import_external_playlist(body.get("url") or ""))
+                return
             if parsed.path == "/api/music/download":
                 self._send_json(download_track_offline(self._read_json()))
                 return
@@ -1721,6 +2533,7 @@ class EncoreHubHandler(SimpleHTTPRequestHandler):
 class ReusableThreadingHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
+    request_queue_size = 64
 
 
 def find_open_port(start_port=18420, max_tries=25):
@@ -1734,8 +2547,43 @@ def find_open_port(start_port=18420, max_tries=25):
     raise RuntimeError("No available port found.")
 
 
-def start_background_server():
-    port = find_open_port(18420)
-    srv = ReusableThreadingHTTPServer(("127.0.0.1", port), EncoreHubHandler)
+def _init_torrentio_manager(auto_bootstrap=True):
+    global TORRENTIO_MANAGER, TORRENTIO_STATUS_FN
+    if TORRENTIO_MANAGER is None:
+        TORRENTIO_MANAGER = TorrentioRuntimeManager()
+        TORRENTIO_STATUS_FN = TORRENTIO_MANAGER.status
+    if auto_bootstrap:
+        TORRENTIO_MANAGER.ensure_running_async(force_retry=False)
+    return TORRENTIO_MANAGER
+
+
+def start_background_server(fixed_port=0, auto_torrentio=True):
+    global SERVER_LAN_URL
+    _init_torrentio_manager(auto_bootstrap=auto_torrentio)
+    port = int(fixed_port) if fixed_port else find_open_port(18420)
+    try:
+        srv = ReusableThreadingHTTPServer(("0.0.0.0", port), EncoreHubHandler)
+    except OSError:
+        srv = ReusableThreadingHTTPServer(("127.0.0.1", port), EncoreHubHandler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv, port, f"http://127.0.0.1:{port}", f"http://{get_lan_ip()}:{port}"
+    lan_url = f"http://{get_lan_ip()}:{port}"
+    SERVER_LAN_URL = lan_url
+    return srv, port, f"http://127.0.0.1:{port}", lan_url
+
+
+def run_standalone_server(port=18420, auto_torrentio=True):
+    global SERVER_LAN_URL
+    socket.setdefaulttimeout(20)
+    mgr = _init_torrentio_manager(auto_bootstrap=auto_torrentio)
+    try:
+        srv = ReusableThreadingHTTPServer(("0.0.0.0", int(port)), EncoreHubHandler)
+    except OSError:
+        srv = ReusableThreadingHTTPServer(("127.0.0.1", int(port)), EncoreHubHandler)
+    SERVER_LAN_URL = f"http://{get_lan_ip()}:{int(port)}"
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        mgr.stop()
+        srv.server_close()

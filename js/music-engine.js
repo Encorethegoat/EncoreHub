@@ -158,6 +158,8 @@
     discoverTracks: [],
     offlineTracks: [],
     favorites: loadJson("em_favorites", []),
+    importedPlaylists: loadJson("em_imported_playlists", []),
+    activePlaylistId: null,
     recentlyPlayed: loadJson("em_recent_tracks", []),
     recentSearches: loadJson("em_recent_searches", []).filter((x) => typeof x === "string" && x.trim().length >= 3),
     speedIdx: 1,
@@ -451,6 +453,7 @@
       state.switchingAudioSrc = true;
       audio.src = `${apiBase()}${data.streamUrl}`;
       audio.volume = state.volume;
+      try { audio.preservesPitch = true; audio.webkitPreservesPitch = true; } catch {}
       audio.playbackRate = SPEEDS[state.speedIdx];
       setTimeout(() => { if (myToken === state.loadToken) state.switchingAudioSrc = false; }, 400);
 
@@ -597,6 +600,7 @@
   function cycleSpeed() {
     state.speedIdx = (state.speedIdx + 1) % SPEEDS.length;
     const spd = SPEEDS[state.speedIdx];
+    try { $("audioEngine").preservesPitch = true; $("audioEngine").webkitPreservesPitch = true; } catch {}
     $("audioEngine").playbackRate = spd;
     $("npSpeedBtn").textContent = `${spd}x`;
     toast(`Playback speed: ${spd}x`);
@@ -814,8 +818,58 @@
     }
   }
 
+  function saveImportedPlaylists() {
+    localStorage.setItem("em_imported_playlists", JSON.stringify(state.importedPlaylists));
+    if ($("libPlaylistsCount")) $("libPlaylistsCount").textContent = String(state.importedPlaylists.length);
+  }
+
+  async function runPlaylistImport() {
+    const inp = $("importPlaylistInput");
+    const btn = $("importPlaylistSubmitBtn");
+    const url = (inp && inp.value || "").trim();
+    if (!url) { toast("Paste a Spotify or YouTube Music playlist URL"); return; }
+    btn.disabled = true;
+    btn.textContent = "Importing...";
+    try {
+      const res = await fetch(`${apiBase()}/api/music/import-playlist`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok || !Array.isArray(data.tracks) || !data.tracks.length) {
+        throw new Error(data.error || "Could not read playlist tracks");
+      }
+      const pl = {
+        id: data.id || `pl_${Date.now()}`,
+        name: data.name || "Imported Playlist",
+        source: data.source || "Playlist",
+        cover: data.cover || (data.tracks[0] && data.tracks[0].art) || "",
+        importedAt: Date.now(),
+        tracks: data.tracks
+      };
+      state.importedPlaylists = [pl, ...state.importedPlaylists.filter((x) => x.id !== pl.id)];
+      saveImportedPlaylists();
+      inp.value = "";
+      $("importPlaylistPanel").style.display = "none";
+
+      // Switch straight to Playlists tab and open the newly imported playlist
+      state.libTab = "playlists";
+      state.activePlaylistId = pl.id;
+      document.querySelectorAll(".lib-tab-btn[data-libtab]").forEach((x) => x.classList.toggle("active", x.dataset.libtab === "playlists"));
+      renderLibraryList();
+      toast(`Imported "${pl.name}" (${pl.tracks.length} tracks from ${pl.source})`);
+    } catch (err) {
+      toast(`Import failed: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Import";
+    }
+  }
+
   async function loadOfflineLibrary() {
     $("libLikedCount").textContent = String(state.favorites.length);
+    if ($("libPlaylistsCount")) $("libPlaylistsCount").textContent = String(state.importedPlaylists.length);
     try {
       const d = await fetch(`${apiBase()}/api/music/offline`).then((r) => r.json());
       state.offlineTracks = d.tracks || [];
@@ -833,6 +887,74 @@
     list.innerHTML = "";
     const isOffline = state.libTab === "offline";
     $("libStorageCard").style.display = isOffline ? "block" : "none";
+
+    if (state.libTab === "playlists") {
+      if (!state.importedPlaylists.length) {
+        list.innerHTML = `<div class="empty-state">No imported playlists yet. Click <strong>+ Import Playlist</strong> above and paste any public Spotify or YouTube Music link.</div>`;
+        return;
+      }
+
+      if (state.activePlaylistId) {
+        const pl = state.importedPlaylists.find((x) => x.id === state.activePlaylistId);
+        if (pl) {
+          const head = document.createElement("div");
+          head.className = "imported-pl-head";
+          const srcCls = (pl.source || "").toLowerCase().includes("spotify") ? "spotify" : "ytm";
+          head.innerHTML = `
+            <div class="imported-pl-head-left">
+              <img class="imported-pl-art" src="${artProxy(pl.cover)}" alt="" onerror="this.onerror=null;this.src='assets/logo.png'"/>
+              <div class="imported-pl-info">
+                <div class="imported-pl-name">${esc(pl.name)}</div>
+                <div class="imported-pl-meta"><span class="pl-src-tag ${srcCls}">${esc(pl.source)}</span><span>${pl.tracks.length} tracks</span></div>
+              </div>
+            </div>
+            <div class="imported-pl-head-actions">
+              <button class="btn-ghost btn-sm" id="plBackBtn">← All Playlists</button>
+              <button class="btn-play btn-sm" id="plPlayAllBtn">▶ Play All</button>
+              <button class="btn-ghost btn-sm" id="plShuffleBtn">Shuffle</button>
+              <button class="btn-ghost btn-sm" id="plDelBtn" style="color:#f87171;">Delete</button>
+            </div>`;
+          list.appendChild(head);
+          head.querySelector("#plBackBtn").onclick = () => { state.activePlaylistId = null; renderLibraryList(); };
+          head.querySelector("#plPlayAllBtn").onclick = () => { if (pl.tracks.length) playTrack(pl.tracks[0], { queueList: pl.tracks, manual: true }); };
+          head.querySelector("#plShuffleBtn").onclick = () => {
+            if (!pl.tracks.length) return;
+            const shuf = pl.tracks.slice().sort(() => Math.random() - 0.5);
+            playTrack(shuf[0], { queueList: shuf, manual: true });
+            toast(`Shuffling "${pl.name}"`);
+          };
+          head.querySelector("#plDelBtn").onclick = () => {
+            state.importedPlaylists = state.importedPlaylists.filter((x) => x.id !== pl.id);
+            state.activePlaylistId = null;
+            saveImportedPlaylists();
+            renderLibraryList();
+            toast(`Deleted "${pl.name}"`);
+          };
+          pl.tracks.forEach((t, i) => list.appendChild(makeTrackRow(t, i, pl.tracks)));
+          return;
+        }
+        state.activePlaylistId = null;
+      }
+
+      const grid = document.createElement("div");
+      grid.className = "imported-pl-grid";
+      state.importedPlaylists.forEach((pl) => {
+        const card = document.createElement("div");
+        card.className = "imported-pl-card";
+        const srcCls = (pl.source || "").toLowerCase().includes("spotify") ? "spotify" : "ytm";
+        card.innerHTML = `
+          <img class="imported-pl-art" src="${artProxy(pl.cover)}" alt="" loading="lazy" onerror="this.onerror=null;this.src='assets/logo.png'"/>
+          <div class="imported-pl-info">
+            <div class="imported-pl-name">${esc(pl.name)}</div>
+            <div class="imported-pl-meta"><span class="pl-src-tag ${srcCls}">${esc(pl.source)}</span><span>${pl.tracks.length} songs</span></div>
+          </div>`;
+        card.onclick = () => { state.activePlaylistId = pl.id; renderLibraryList(); };
+        grid.appendChild(card);
+      });
+      list.appendChild(grid);
+      return;
+    }
+
     const items = isOffline ? state.offlineTracks : state.favorites;
     if (!items.length) {
       list.innerHTML = `<div class="empty-state">${isOffline
@@ -1096,12 +1218,15 @@
     if (absDrift > HARD_DRIFT_SEC) {
       if (now - state.jam.lastHardSeekAt > 1800) {
         state.jam.lastHardSeekAt = now;
-        audio.playbackRate = SPEEDS[state.speedIdx];
+        try { audio.preservesPitch = true; audio.webkitPreservesPitch = true; } catch {}
+      audio.playbackRate = SPEEDS[state.speedIdx];
         try { audio.currentTime = Math.min(targetPos, Math.max(0, dur - 0.4)); } catch {}
       }
     } else if (t.playing && absDrift > SOFT_DRIFT_SEC) {
-      audio.playbackRate = drift < 0 ? 1.06 : 0.94;
+      try { audio.preservesPitch = true; audio.webkitPreservesPitch = true; } catch {}
+      audio.playbackRate = drift < 0 ? 1.03 : 0.97;
     } else {
+      try { audio.preservesPitch = true; audio.webkitPreservesPitch = true; } catch {}
       audio.playbackRate = SPEEDS[state.speedIdx];
     }
   }
@@ -1402,7 +1527,7 @@
     };
     if (widgetBc) { try { widgetBc.postMessage({ type: "state", payload }); } catch {} }
     const now = Date.now();
-    if (force || now - lastWidgetPostMs > 1200) {
+    if (state.widgetOpened && (force || now - lastWidgetPostMs > 2000)) {
       lastWidgetPostMs = now;
       fetch(`${apiBase()}/api/music/state`, {
         method: "POST",
@@ -1458,7 +1583,14 @@
         </div>
       `;
       card.querySelector("button").onclick = async () => {
+        state.widgetOpened = true;
         broadcastWidgetState(true);
+        if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.open_widget === "function") {
+          try {
+            const ok = await window.pywebview.api.open_widget(w.id);
+            if (ok) { toast(`Launched ${w.name} widget`); return; }
+          } catch {}
+        }
         try {
           const d = await fetch(`${apiBase()}/api/widget/open?style=${w.id}`).then((r) => r.json());
           if (d && d.ok) { toast(`Launched ${w.name} widget`); return; }
@@ -1543,20 +1675,34 @@
     $("mRefreshHomeBtn").onclick = loadHomeFeed;
     $("mPlayAllTopBtn").onclick = () => { if (state.discoverTracks.length) playTrack(state.discoverTracks[0], { queueList: state.discoverTracks, manual: true }); };
 
-    // Library Tabs
-    document.querySelectorAll(".lib-tab-btn").forEach((b) => {
+    // Library Tabs & Playlist Importer
+    document.querySelectorAll(".lib-tab-btn[data-libtab]").forEach((b) => {
       b.onclick = () => {
-        document.querySelectorAll(".lib-tab-btn").forEach((x) => x.classList.remove("active"));
+        document.querySelectorAll(".lib-tab-btn[data-libtab]").forEach((x) => x.classList.remove("active"));
         b.classList.add("active");
         state.libTab = b.dataset.libtab;
+        state.activePlaylistId = null;
         renderLibraryList();
       };
     });
+    if ($("libImportToggleBtn")) {
+      $("libImportToggleBtn").onclick = () => {
+        const panel = $("importPlaylistPanel");
+        const show = panel.style.display === "none";
+        panel.style.display = show ? "block" : "none";
+        if (show) $("importPlaylistInput").focus();
+      };
+    }
+    if ($("importPlaylistCancelBtn")) $("importPlaylistCancelBtn").onclick = () => { $("importPlaylistPanel").style.display = "none"; };
+    if ($("importPlaylistSubmitBtn")) $("importPlaylistSubmitBtn").onclick = runPlaylistImport;
+    if ($("importPlaylistInput")) $("importPlaylistInput").addEventListener("keydown", (e) => { if (e.key === "Enter") runPlaylistImport(); });
     const syncAutoSaveBtn = () => {
       const b = $("libAutoSaveBtn");
       if (!b) return;
       b.classList.toggle("active", state.autoSaveOffline);
-      b.textContent = state.autoSaveOffline ? "Auto-Save: ON" : "Auto-Save: OFF";
+      const t = $("libAutoSaveText");
+      if (t) t.textContent = state.autoSaveOffline ? "Auto-Save: ON" : "Auto-Save: OFF";
+      else b.textContent = state.autoSaveOffline ? "Auto-Save: ON" : "Auto-Save: OFF";
     };
     syncAutoSaveBtn();
     $("libAutoSaveBtn").onclick = () => {

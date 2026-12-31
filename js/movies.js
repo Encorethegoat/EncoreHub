@@ -38,7 +38,7 @@
     const saved = localStorage.getItem("eh_default_mode");
     if (saved && MODE_CYCLE.includes(saved)) return saved;
     if (localStorage.getItem("eh_strict_shield") === "false") return "relaxed";
-    return (window.encoreDesktop && window.encoreDesktop.isElectron) ? "relaxed" : "strict";
+    return "relaxed";
   }
 
   const state = {
@@ -53,6 +53,7 @@
     sessionOverrides: {},
     watchlist: loadJson("eh_watchlist", []),
     history: loadJson("eh_history", []),
+    watchProgress: loadJson("eh_watch_progress", {}),
     currentMedia: null,
     currentServerId: "",
     currentStreamUrl: "",
@@ -166,7 +167,7 @@
   }
 
   function mountIframe(url, mode, refPolicy) {
-    const wrap = $("videoWrap");
+    const host = $("webIframeHost") || $("videoWrap");
     const iframe = document.createElement("iframe");
     iframe.id = "playerIframe";
     iframe.allowFullscreen = true;
@@ -175,21 +176,240 @@
     const sandboxVal = SANDBOX_MODES[mode];
     if (sandboxVal) iframe.setAttribute("sandbox", sandboxVal);
     iframe.src = url;
-    wrap.innerHTML = "";
-    wrap.appendChild(iframe);
+    host.innerHTML = "";
+    host.appendChild(iframe);
   }
 
   function clearIframe() {
-    $("videoWrap").innerHTML = `<iframe id="playerIframe" src="about:blank" allowfullscreen></iframe>`;
+    const host = $("webIframeHost");
+    if (host) {
+      host.innerHTML = `<iframe id="playerIframe" src="about:blank" allowfullscreen></iframe>`;
+    }
   }
 
-  function buildStreamUrl(server, media) {
+  // ==================== WATCH TIMELINE SAVER & AUTO-RESUME ENGINE ====================
+  const RESUME_PARAM_MAP = {
+    videasy: "progress",
+    vidking: "progress",
+    cinezo: "progress",
+    cinesrc: "progress",
+    vidcore: "progress",
+    vidzee: "progress",
+    vidnest: "progress",
+    "111movies": "progress",
+    vidsrcsu: "progress",
+    vidlink: "startAt",
+    vidfast: "startAt",
+    vixsrc: "startAt"
+  };
+
+  let liveWatchSec = 0;
+  let liveWatchDur = 0;
+  let hasExactTelemetry = false;
+  let lastExactMsgAt = 0;
+  let lastSavedAt = 0;
+  let watchTickTimer = null;
+
+  function fmtWatchSec(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    if (h > 0) return `${h}:${m < 10 ? "0" : ""}${m}:${r < 10 ? "0" : ""}${r}`;
+    return `${m}:${r < 10 ? "0" : ""}${r}`;
+  }
+
+  function parseManualTimestamp(input) {
+    const clean = String(input || "").trim();
+    if (!clean) return -1;
+    if (/^\d+$/.test(clean)) return parseInt(clean, 10) * 60; // plain number = minutes
+    const parts = clean.split(":").map((p) => parseInt(p.trim(), 10));
+    if (parts.some((n) => Number.isNaN(n) || n < 0)) return -1;
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    return -1;
+  }
+
+  function watchKey(media, season = null, episode = null) {
+    if (!media) return "";
+    const type = media.media_type || (media.first_air_date ? "tv" : "movie");
+    const id = media.external_ids?.imdb_id || media.id;
+    if (!id) return "";
+    return type === "tv" ? `tv:${id}:s${season || 1}:e${episode || 1}` : `movie:${id}`;
+  }
+
+  function getSavedProgress(media, season = null, episode = null) {
+    const k = watchKey(media, season, episode);
+    if (!k) return null;
+    const rec = state.watchProgress[k];
+    return (rec && Number.isFinite(rec.currentTime) && rec.currentTime >= 0) ? rec : null;
+  }
+
+  function saveWatchProgressMap() {
+    // Keep up to 160 most recently watched entries
+    const entries = Object.entries(state.watchProgress);
+    if (entries.length > 160) {
+      entries.sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0));
+      state.watchProgress = Object.fromEntries(entries.slice(0, 160));
+    }
+    localStorage.setItem("eh_watch_progress", JSON.stringify(state.watchProgress));
+  }
+
+  function updateWatchTimePill() {
+    const wrap = $("watchTimeWrap");
+    const btn = $("watchTimeBtn");
+    if (!wrap || !btn) return;
+    if (!state.currentMedia) { wrap.style.display = "none"; return; }
+    wrap.style.display = "inline-flex";
+    const sec = Math.floor(liveWatchSec || 0);
+    btn.classList.toggle("live", hasExactTelemetry);
+    if (sec >= 5) {
+      btn.textContent = `${hasExactTelemetry ? "●" : "⏱"} ${fmtWatchSec(sec)}`;
+    } else {
+      btn.textContent = "⏱ Set Time";
+    }
+  }
+
+  function persistCurrentTimeline(force = false) {
+    const m = state.currentMedia;
+    if (!m) return;
+    const now = Date.now();
+    if (!force && now - lastSavedAt < 9000) return;
+    lastSavedAt = now;
+
+    const k = watchKey(m, state.season, state.episode);
+    if (!k) return;
+    const sec = Math.max(0, Math.floor(liveWatchSec || 0));
+    const dur = Math.max(0, Math.floor(liveWatchDur || (currentRuntimeMin * 60) || 0));
+
+    state.watchProgress[k] = {
+      currentTime: sec,
+      duration: dur,
+      serverId: state.currentServerId || "",
+      exact: Boolean(hasExactTelemetry),
+      updatedAt: now
+    };
+    saveWatchProgressMap();
+
+    // Sync percentage & timestamp onto Continue Watching history entry
+    const histIdx = state.history.findIndex((h) => String(h.id) === String(m.id) && h.media_type === m.media_type);
+    if (histIdx >= 0) {
+      const pct = dur > 30 ? Math.max(2, Math.min(99, Math.round((sec / dur) * 100))) : (sec >= 10 ? 15 : state.history[histIdx].progress || 10);
+      state.history[histIdx].progress = pct;
+      state.history[histIdx].savedTime = sec;
+      state.history[histIdx].durationSec = dur;
+      state.history[histIdx].serverId = state.currentServerId || state.history[histIdx].serverId || "";
+      if (m.media_type === "tv") {
+        state.history[histIdx].season = state.season;
+        state.history[histIdx].episode = state.episode;
+      }
+      saveStorage();
+    }
+    updateWatchTimePill();
+  }
+
+  function startWatchTicker(initialSec = 0, initialDur = 0) {
+    clearInterval(watchTickTimer);
+    liveWatchSec = Math.max(0, Number(initialSec) || 0);
+    liveWatchDur = Math.max(0, Number(initialDur) || (currentRuntimeMin * 60) || 0);
+    hasExactTelemetry = false;
+    lastExactMsgAt = 0;
+    updateWatchTimePill();
+
+    watchTickTimer = setInterval(() => {
+      if (!state.currentMedia || !$("playerBackdrop").classList.contains("open")) return;
+      const now = Date.now();
+      // If iframe didn't emit postMessage in last 10s, gently track elapsed viewing time so progress still saves!
+      if (now - lastExactMsgAt > 10000) {
+        hasExactTelemetry = false;
+        const maxCap = liveWatchDur > 60 ? liveWatchDur - 5 : (currentRuntimeMin > 0 ? currentRuntimeMin * 60 - 5 : 14400);
+        if (liveWatchSec < maxCap) liveWatchSec += 5;
+        persistCurrentTimeline(false);
+        refreshPlayerEndTime();
+      }
+    }, 5000);
+  }
+
+  function stopWatchTicker() {
+    if (state.currentMedia && liveWatchSec >= 5) persistCurrentTimeline(true);
+    clearInterval(watchTickTimer);
+    watchTickTimer = null;
+    if ($("watchTimeWrap")) $("watchTimeWrap").style.display = "none";
+  }
+
+  // Throttled listener for live playback progress from embed iframes (max 1x/sec -> zero main-thread spam!)
+  let lastMsgHandledMs = 0;
+  window.addEventListener("message", (ev) => {
+    if (!state.currentMedia || !$("playerBackdrop").classList.contains("open")) return;
+    const nowMsg = Date.now();
+    if (nowMsg - lastMsgHandledMs < 950) return;
+    lastMsgHandledMs = nowMsg;
+    let msg = ev.data;
+    if (typeof msg === "string") {
+      if (!msg.trim().startsWith("{")) return;
+      try { msg = JSON.parse(msg); } catch { return; }
+    }
+    if (!msg || typeof msg !== "object") return;
+
+    let cur = NaN, dur = NaN, evName = "";
+    const d = (msg.data && typeof msg.data === "object") ? msg.data : msg;
+
+    if (msg.type === "PLAYER_EVENT" && d) {
+      evName = String(d.event || "").toLowerCase();
+      cur = Number(d.currentTime ?? d.time ?? d.timestamp);
+      dur = Number(d.duration);
+    } else if (msg.type === "MEDIA_DATA" && d) {
+      // VidLink MEDIA_DATA dictionary keyed by TMDB/IMDb id
+      const firstVal = Object.values(d).find((v) => v && typeof v === "object" && (v.progress || v.last_episode_watched));
+      if (firstVal && firstVal.progress) {
+        cur = Number(firstVal.progress.watched ?? firstVal.progress.currentTime);
+        dur = Number(firstVal.progress.duration);
+      }
+    } else {
+      evName = String(msg.event || d.event || msg.type || "").toLowerCase();
+      cur = Number(d.currentTime ?? d.timestamp ?? d.watched ?? d.time ?? d.progress?.watched);
+      dur = Number(d.duration ?? d.progress?.duration);
+    }
+
+    if (Number.isFinite(cur) && cur >= 0 && cur < 43200) {
+      liveWatchSec = cur;
+      if (Number.isFinite(dur) && dur > 30 && dur < 43200) {
+        liveWatchDur = dur;
+        currentRuntimeMin = Math.round(dur / 60);
+        currentRuntimeEstimated = false;
+      }
+      hasExactTelemetry = true;
+      lastExactMsgAt = Date.now();
+      updateWatchTimePill();
+      refreshPlayerEndTime();
+      const important = evName === "pause" || evName === "seeked" || evName === "ended";
+      if (cur >= 3 || important) persistCurrentTimeline(important);
+    }
+  });
+
+  function applyResumeParamToUrl(url, serverId, startSec) {
+    const sec = Math.floor(Number(startSec) || 0);
+    if (sec < 10) return url;
+    const paramName = RESUME_PARAM_MAP[serverId];
+    if (!paramName) return url;
+    try {
+      const u = new URL(url);
+      u.searchParams.set(paramName, String(sec));
+      return u.toString();
+    } catch {
+      const sep = url.includes("?") ? "&" : "?";
+      return `${url}${sep}${paramName}=${sec}`;
+    }
+  }
+
+  function buildStreamUrl(server, media, resumeSec = 0) {
     const tmdbId = media.tmdb_id || (String(media.id).startsWith("tt") ? "" : media.id);
     const imdbId = media.external_ids?.imdb_id || (String(media.id).startsWith("tt") ? media.id : "");
     const effectiveId = tmdbId || imdbId;
-    return media.media_type === "tv"
+    const base = media.media_type === "tv"
       ? server.getUrl(effectiveId, imdbId, state.season, state.episode)
       : server.getUrl(effectiveId, imdbId, null, null);
+    return applyResumeParamToUrl(base, server.id, resumeSec);
   }
 
   function findNextSafeServerId(fromId) {
@@ -223,15 +443,29 @@
     if (revertSelect && state.currentServerId) $("serverSelect").value = state.currentServerId;
   }
 
-  function executeStream(serverId, mode, ref) {
+  function executeStream(serverId, mode, ref, { overrideStartSec = null } = {}) {
     const m = state.currentMedia;
     const server = getServerById(serverId);
     if (!m || !server) return;
     state.currentServerId = server.id;
     state.currentEffectiveMode = mode;
     state.currentEffectiveRef = ref;
-    const url = buildStreamUrl(server, m);
+
+    const saved = getSavedProgress(m, state.season, state.episode);
+    let resumeSec = 0;
+    if (overrideStartSec !== null) {
+      resumeSec = Math.max(0, Math.floor(overrideStartSec));
+    } else if (saved && saved.currentTime >= 10) {
+      const done = saved.duration > 60 && (saved.currentTime / saved.duration) > 0.96;
+      resumeSec = done ? 0 : Math.floor(saved.currentTime);
+    }
+
+    const url = buildStreamUrl(server, m, resumeSec);
     state.currentStreamUrl = url;
+    startWatchTicker(resumeSec, (saved && saved.duration) || 0);
+    if (resumeSec >= 10 && overrideStartSec === null) {
+      toast(`Resuming at ${fmtWatchSec(resumeSec)}`);
+    }
 
     const tmdbId = m.tmdb_id || (String(m.id).startsWith("tt") ? "" : m.id);
     const idWarn = $("idWarning");
@@ -352,6 +586,10 @@
   }
 
   function recordHistory(media, season, episode) {
+    const saved = getSavedProgress(media, season, episode);
+    const sec = saved ? Math.floor(saved.currentTime || 0) : 0;
+    const dur = saved ? Math.floor(saved.duration || 0) : (parseRuntimeMinutes(media.runtime, media.media_type) * 60);
+    const pct = (sec >= 10 && dur > 30) ? Math.max(2, Math.min(99, Math.round((sec / dur) * 100))) : 4;
     state.history = state.history.filter((h) => !(String(h.id) === String(media.id) && h.media_type === media.media_type));
     state.history.unshift({
       id: media.id, tmdb_id: media.tmdb_id || null, media_type: media.media_type,
@@ -360,9 +598,102 @@
       genres: media.genres || [], cast: media.cast || [], release_date: media.release_date || media.first_air_date,
       season: media.media_type === "tv" ? season : null,
       episode: media.media_type === "tv" ? episode : null,
-      progress: media.media_type === "tv" ? 38 : 28
+      serverId: state.currentServerId || (saved && saved.serverId) || "",
+      savedTime: sec,
+      durationSec: dur,
+      progress: pct
     });
     saveStorage();
+  }
+
+  // ==================== IRL MOVIE END-TIME CALCULATOR & CINEMA FULLSCREEN ====================
+  function parseRuntimeMinutes(raw, mediaType = "movie") {
+    if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return Math.round(raw);
+    const s = String(raw || "").trim();
+    if (!s) return mediaType === "tv" ? 45 : 0;
+    let mins = 0;
+    const hMatch = s.match(/(\d+)\s*h(?:r|rs|our|ours)?\b/i);
+    const mMatch = s.match(/(\d+)\s*m(?:in|ins|inute|inutes)?\b/i);
+    if (hMatch) mins += parseInt(hMatch[1], 10) * 60;
+    if (mMatch) mins += parseInt(mMatch[1], 10);
+    if (mins > 0) return mins;
+    const pure = s.match(/^(\d+)$/);
+    if (pure) return parseInt(pure[1], 10);
+    return mediaType === "tv" ? 45 : 0;
+  }
+
+  function formatIrlClock(dateObj) {
+    return dateObj.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", hour12: true });
+  }
+
+  let endTimeInterval = null;
+  let movieStartedAt = 0;
+  let currentRuntimeMin = 0;
+  let currentRuntimeEstimated = false;
+
+  function refreshPlayerEndTime() {
+    const pill = $("playerEndTimePill");
+    if (!pill) return;
+    if (!currentRuntimeMin || !movieStartedAt) {
+      pill.style.display = "none";
+      return;
+    }
+    const totalSec = liveWatchDur > 60 ? liveWatchDur : (currentRuntimeMin * 60);
+    const remSec = Math.max(0, totalSec - (liveWatchSec || 0));
+    const endDate = new Date(Date.now() + remSec * 1000);
+    const remMin = Math.max(0, Math.ceil(remSec / 60));
+    const prefix = currentRuntimeEstimated ? "Ends ~" : "Ends at ";
+    pill.textContent = remMin > 0
+      ? `${prefix}${formatIrlClock(endDate)} · ${remMin}m left`
+      : `Finished at ${formatIrlClock(endDate)}`;
+    pill.style.display = "inline-flex";
+  }
+
+  function startMovieEndTime(rawRuntime, mediaType) {
+    clearInterval(endTimeInterval);
+    const explicitMin = parseRuntimeMinutes(rawRuntime, "movie");
+    if (explicitMin > 0) {
+      currentRuntimeMin = explicitMin;
+      currentRuntimeEstimated = false;
+    } else if (mediaType === "tv") {
+      currentRuntimeMin = 45;
+      currentRuntimeEstimated = true;
+    } else {
+      currentRuntimeMin = 0;
+      currentRuntimeEstimated = false;
+    }
+    movieStartedAt = Date.now();
+    refreshPlayerEndTime();
+    if (currentRuntimeMin > 0) {
+      endTimeInterval = setInterval(refreshPlayerEndTime, 15000);
+    }
+  }
+
+  function stopMovieEndTime() {
+    clearInterval(endTimeInterval);
+    endTimeInterval = null;
+    movieStartedAt = 0;
+    currentRuntimeMin = 0;
+    if ($("playerEndTimePill")) $("playerEndTimePill").style.display = "none";
+  }
+
+  function enterCinemaFullscreen() {
+    document.documentElement.classList.add("movie-cinema-full");
+    document.body.classList.add("movie-cinema-full");
+    if ($("playerFullBtn")) $("playerFullBtn").textContent = "⛶ Exit";
+    if (window.EncoreShell && window.EncoreShell.setNativeFullscreen) window.EncoreShell.setNativeFullscreen("on");
+  }
+
+  function exitCinemaFullscreen() {
+    document.documentElement.classList.remove("movie-cinema-full");
+    document.body.classList.remove("movie-cinema-full", "hud-idle");
+    if ($("playerFullBtn")) $("playerFullBtn").textContent = "⛶ Full";
+    if (window.EncoreShell && window.EncoreShell.setNativeFullscreen) window.EncoreShell.setNativeFullscreen("off");
+  }
+
+  function toggleCinemaFullscreen() {
+    if (document.body.classList.contains("movie-cinema-full")) exitCinemaFullscreen();
+    else enterCinemaFullscreen();
   }
 
   function renderHero(item) {
@@ -391,6 +722,11 @@
     const genres = Array.isArray(item.genres) ? item.genres.map((g) => (typeof g === "string" ? g : g.name)).filter(Boolean) : [];
     const metaParts = [];
     if (runtime) metaParts.push(`<span>${esc(runtime)}</span>`);
+    const heroMins = parseRuntimeMinutes(item.runtime, type);
+    if (heroMins > 0) {
+      const endStr = formatIrlClock(new Date(Date.now() + heroMins * 60000));
+      metaParts.push(`<span class="hero-end-badge tnum">Ends ~${esc(endStr)}</span>`);
+    }
     if (year) metaParts.push(`<span>${esc(year)}</span>`);
     if (rating && rating !== "0.0") metaParts.push(`<span class="imdb-badge tnum">${rating} <span class="imdb-tag">IMDb</span></span>`);
     if (genres.length) metaParts.push(`<span class="hero-genres">${genres.map((g) => `<span>${esc(g)}</span>`).join("")}</span>`);
@@ -442,10 +778,14 @@
       wrap.appendChild(buildFallbackPoster(title, year, type));
     }
 
-    if (item.season) {
+    const savedCard = showProgress ? (getSavedProgress(item, item.season, item.episode) || (item.savedTime ? { currentTime: item.savedTime, duration: item.durationSec } : null)) : null;
+    if (item.season || (savedCard && savedCard.currentTime >= 10)) {
       const ep = document.createElement("span");
       ep.className = "ep-badge tnum";
-      ep.textContent = `S${item.season} · E${item.episode}`;
+      const timeTag = (savedCard && savedCard.currentTime >= 10) ? fmtWatchSec(savedCard.currentTime) : "";
+      ep.textContent = item.season
+        ? (timeTag ? `S${item.season}·E${item.episode} · ${timeTag}` : `S${item.season} · E${item.episode}`)
+        : `▶ ${timeTag}`;
       wrap.appendChild(ep);
     }
     if (showProgress) {
@@ -603,11 +943,18 @@
       state.episodesList.forEach((ep) => {
         const btn = document.createElement("button");
         btn.className = `ep-btn ${ep.episode_number === state.episode ? "active" : ""}`;
-        btn.textContent = `E${ep.episode_number} · ${ep.name || "Episode " + ep.episode_number}`;
+        const epSaved = getSavedProgress(state.currentMedia, seasonNum, ep.episode_number);
+        const epTag = (epSaved && epSaved.currentTime >= 10) ? ` · ${fmtWatchSec(epSaved.currentTime)}` : "";
+        btn.innerHTML = `<span>E${ep.episode_number} · ${esc(ep.name || "Episode " + ep.episode_number)}${esc(epTag)}</span>`;
+        if (epSaved && epSaved.currentTime >= 10) {
+          const epPct = epSaved.duration > 30 ? Math.min(100, Math.round((epSaved.currentTime / epSaved.duration) * 100)) : 25;
+          btn.innerHTML += `<div class="ep-prog-bar"><div class="ep-prog-fill" style="width:${epPct}%"></div></div>`;
+        }
         btn.onclick = () => {
+          if (liveWatchSec >= 5) persistCurrentTimeline(true);
           state.episode = ep.episode_number;
           renderEpisodeActive();
-          executeStream(state.currentServerId, state.currentEffectiveMode, state.currentEffectiveRef);
+          startPlaybackWithPriority();
         };
         grid.appendChild(btn);
       });
@@ -621,10 +968,109 @@
       b.classList.toggle("active", state.episodesList[i]?.episode_number === state.episode);
     });
     $("playerTitle").textContent = `${state.currentMedia.name} — S${state.season} E${state.episode}`;
+    startMovieEndTime(state.currentMedia.runtime, "tv");
+  }
+
+  function startPlaybackWithPriority({ forceWeb = false, forceTorrentio = false } = {}) {
+    const m = state.currentMedia;
+    if (!m) return;
+    const saved = getSavedProgress(m, state.season, state.episode);
+    const done = saved && saved.duration > 60 && (saved.currentTime / saved.duration) > 0.96;
+    const resumeSec = (saved && saved.currentTime >= 10 && !done) ? Math.floor(saved.currentTime) : 0;
+
+    if (!forceWeb && window.EncoreTorrentio) {
+      clearIframe();
+      recordHistory(m, state.season, state.episode);
+      window.EncoreTorrentio.tryPriorityPlay(m, state.season, state.episode, {
+        resumeSec,
+        forceTorrentio,
+        onDurationKnown: (durSec) => {
+          if (durSec > 30) {
+            liveWatchDur = durSec;
+            currentRuntimeMin = Math.round(durSec / 60);
+            currentRuntimeEstimated = false;
+            refreshPlayerEndTime();
+          }
+        },
+        onProgressUpdate: (curSec, durSec, important) => {
+          liveWatchSec = curSec;
+          if (durSec > 30) liveWatchDur = durSec;
+          hasExactTelemetry = true;
+          lastExactMsgAt = Date.now();
+          updateWatchTimePill();
+          refreshPlayerEndTime();
+          if (curSec >= 3 || important) persistCurrentTimeline(Boolean(important));
+        },
+        onFallbackToWeb: (reason) => {
+          if (!state.currentMedia) return;
+          if (window.EncoreTorrentio) window.EncoreTorrentio.showWebUi();
+          if (reason && reason !== "Web Servers mode selected" && reason !== "Switched to Web Servers") {
+            toast(`Switched to Web Servers (${reason})`);
+          }
+          requestPlayWithServer(state.currentServerId, { allowPrompt: true });
+        }
+      });
+      return;
+    }
+
+    if (window.EncoreTorrentio) {
+      window.EncoreTorrentio.stopPlayback();
+      window.EncoreTorrentio.showWebUi();
+    }
+    requestPlayWithServer(state.currentServerId, { allowPrompt: true });
+  }
+
+  function openOfflineMovieInPlayer(fileObj) {
+    if (!fileObj) return;
+    if (window.EncoreShell) window.EncoreShell.onMovieStart();
+    $("playerBackdrop").classList.add("open");
+    clearIframe();
+    $("tvControls").classList.remove("show");
+    $("tvNavBtns").style.display = "none";
+    $("idWarning").style.display = "none";
+    $("compatStrip").style.display = "none";
+    state.currentMedia = {
+      id: `offline_${fileObj.relPath}`,
+      media_type: "movie",
+      title: fileObj.name,
+      runtime: ""
+    };
+    $("playerTitle").textContent = `${fileObj.name} (Offline)`;
+    $("playerOverview").textContent = "Playing directly from your local EncoreHUB Offline Library.";
+    startMovieEndTime("", "movie");
+    const saved = getSavedProgress(state.currentMedia);
+    const resumeSec = saved && saved.currentTime >= 10 ? Math.floor(saved.currentTime) : 0;
+    if (window.EncoreTorrentio) {
+      window.EncoreTorrentio.playOfflineFile(fileObj, resumeSec, {
+        onDurationKnown: (durSec) => {
+          if (durSec > 30) {
+            liveWatchDur = durSec;
+            currentRuntimeMin = Math.round(durSec / 60);
+            currentRuntimeEstimated = false;
+            refreshPlayerEndTime();
+          }
+        },
+        onProgressUpdate: (curSec, durSec, important) => {
+          liveWatchSec = curSec;
+          if (durSec > 30) liveWatchDur = durSec;
+          hasExactTelemetry = true;
+          lastExactMsgAt = Date.now();
+          updateWatchTimePill();
+          refreshPlayerEndTime();
+          if (curSec >= 3 || important) persistCurrentTimeline(Boolean(important));
+        }
+      });
+    }
   }
 
   async function openPlayer(type, id, savedSeason = null, savedEpisode = null) {
     if (window.EncoreShell) window.EncoreShell.onMovieStart();
+    if (window.EncoreTorrentio) {
+      window.EncoreTorrentio.stopPlayback();
+      const pref = window.EncoreTorrentio.getPriorityMode();
+      if (pref === "web-only") window.EncoreTorrentio.showWebUi();
+      else window.EncoreTorrentio.showTorrentioUi();
+    }
     $("playerBackdrop").classList.add("open");
     clearIframe();
     $("playerTitle").textContent = "Loading...";
@@ -648,7 +1094,10 @@
       $("modalWatchlistBtn").onclick = () => toggleWatchlist(details);
       updateWatchlistButtons();
 
-      let targetServerId = getDefaultServerId();
+      const prevProg = getSavedProgress(details, state.season, state.episode);
+      let targetServerId = (prevProg && prevProg.serverId && getServerById(prevProg.serverId))
+        ? prevProg.serverId
+        : ((hist && hist.serverId && getServerById(hist.serverId)) ? hist.serverId : getDefaultServerId());
       const tmdbId = details.tmdb_id || (String(details.id).startsWith("tt") ? "" : details.id);
       const imdbId = details.external_ids?.imdb_id || (String(details.id).startsWith("tt") ? details.id : "");
       const candidate = getServerById(targetServerId);
@@ -677,13 +1126,18 @@
       } else {
         $("playerTitle").textContent = details.title;
       }
-      requestPlayWithServer(targetServerId, { allowPrompt: true });
+      startMovieEndTime(details.runtime, type);
+      startPlaybackWithPriority();
     } catch (err) {
       $("playerTitle").textContent = `Error loading media (${err.message})`;
     }
   }
 
   function closePlayer() {
+    if (document.body.classList.contains("movie-cinema-full")) exitCinemaFullscreen();
+    if (window.EncoreTorrentio) window.EncoreTorrentio.stopPlayback();
+    stopWatchTicker();
+    stopMovieEndTime();
     if ($("adConfirmBackdrop").classList.contains("open")) closeConfirmPopup(false);
     $("playerBackdrop").classList.remove("open");
     clearIframe();
@@ -731,11 +1185,17 @@
       $("searchInput").value = "";
       $("searchClear").style.display = "none";
 
+      if (window.EncoreTorrentio) window.EncoreTorrentio.stopDownloadsPoll();
       if (tab === "home") loadHome();
       else if (tab === "discover") { $("filterBar").style.display = "flex"; loadCategory($("discoverType").value, $("discoverGenre").value); }
       else if (tab === "movie") { $("filterBar").style.display = "none"; loadCategory("movie"); }
       else if (tab === "tv") { $("filterBar").style.display = "none"; loadCategory("tv"); }
       else if (tab === "watchlist") renderWatchlist();
+      else if (tab === "downloads") {
+        $("filterBar").style.display = "none";
+        $("hero").style.display = "none";
+        if (window.EncoreTorrentio) window.EncoreTorrentio.renderDownloadsView($("appMain"), openOfflineMovieInPlayer);
+      }
     });
 
     $("shieldStatusBadge").onclick = cycleDefaultMode;
@@ -779,8 +1239,52 @@
       executeStream(state.currentServerId, state.currentEffectiveMode, nextRef);
       toast(`Referrer Policy → ${nextRef}`);
     };
+    if ($("playerFullBtn")) $("playerFullBtn").onclick = toggleCinemaFullscreen;
+    if ($("cinemaExitBtn")) $("cinemaExitBtn").onclick = exitCinemaFullscreen;
+    if ($("playerEndTimePill")) $("playerEndTimePill").onclick = () => {
+      if (!currentRuntimeMin) return;
+      movieStartedAt = Date.now();
+      refreshPlayerEndTime();
+      toast("Reset finish time to starting now");
+    };
+    if ($("watchTimeBtn")) {
+      $("watchTimeBtn").onclick = () => {
+        if (!state.currentMedia) return;
+        const curStr = fmtWatchSec(liveWatchSec || 0);
+        const raw = window.prompt("Save & resume at timestamp (MM:SS or H:MM:SS, or minutes):", curStr);
+        if (raw === null) return;
+        const sec = parseManualTimestamp(raw);
+        if (sec < 0) { toast("Invalid time format — use e.g. 24:15 or 1:05:30"); return; }
+        liveWatchSec = sec;
+        hasExactTelemetry = true;
+        persistCurrentTimeline(true);
+        refreshPlayerEndTime();
+        executeStream(state.currentServerId, state.currentEffectiveMode, state.currentEffectiveRef, { overrideStartSec: sec });
+        toast(`Saved & jumped to ${fmtWatchSec(sec)}`);
+      };
+    }
+    if ($("watchResetBtn")) {
+      $("watchResetBtn").onclick = () => {
+        if (!state.currentMedia) return;
+        liveWatchSec = 0;
+        hasExactTelemetry = false;
+        const k = watchKey(state.currentMedia, state.season, state.episode);
+        if (k) { delete state.watchProgress[k]; saveWatchProgressMap(); }
+        refreshPlayerEndTime();
+        executeStream(state.currentServerId, state.currentEffectiveMode, state.currentEffectiveRef, { overrideStartSec: 0 });
+        toast("Restarted from 0:00");
+      };
+    }
+    window.addEventListener("beforeunload", () => { if (state.currentMedia && liveWatchSec >= 5) persistCurrentTimeline(true); });
+    document.addEventListener("visibilitychange", () => { if (document.hidden && state.currentMedia && liveWatchSec >= 5) persistCurrentTimeline(true); });
     $("playerReloadBtn").onclick = () => {
-      if (!state.currentMedia || !state.currentServerId) return;
+      if (!state.currentMedia) return;
+      if (window.EncoreTorrentio && window.EncoreTorrentio.isActive()) {
+        startPlaybackWithPriority({ forceTorrentio: true });
+        toast("Reloading Torrentio stream...");
+        return;
+      }
+      if (!state.currentServerId) return;
       executeStream(state.currentServerId, state.currentEffectiveMode, state.currentEffectiveRef);
       toast("Player reloaded");
     };
@@ -841,15 +1345,35 @@
       const idx = servers.findIndex((s) => s.id === state.currentServerId);
       switchServer(servers[(idx + 1) % servers.length].id, { allowPrompt: true });
     };
+    const goPrevEp = () => { if (state.episode > 1) { if (liveWatchSec >= 5) persistCurrentTimeline(true); state.episode--; renderEpisodeActive(); startPlaybackWithPriority(); } };
+    const goNextEp = () => { if (state.episode < (state.episodesList.length || 999)) { if (liveWatchSec >= 5) persistCurrentTimeline(true); state.episode++; renderEpisodeActive(); startPlaybackWithPriority(); } };
+
     $("seasonSelect").onchange = async (e) => {
+      if (liveWatchSec >= 5) persistCurrentTimeline(true);
       state.season = Number(e.target.value);
       state.episode = 1;
       await loadSeasonEpisodes(state.currentMedia.id, state.season);
       renderEpisodeActive();
-      executeStream(state.currentServerId, state.currentEffectiveMode, state.currentEffectiveRef);
+      startPlaybackWithPriority();
     };
-    $("prevEpBtn").onclick = () => { if (state.episode > 1) { state.episode--; renderEpisodeActive(); executeStream(state.currentServerId, state.currentEffectiveMode, state.currentEffectiveRef); } };
-    $("nextEpBtn").onclick = () => { if (state.episode < (state.episodesList.length || 999)) { state.episode++; renderEpisodeActive(); executeStream(state.currentServerId, state.currentEffectiveMode, state.currentEffectiveRef); } };
+    $("prevEpBtn").onclick = goPrevEp;
+    $("nextEpBtn").onclick = goNextEp;
+    if ($("prevEpBtnT")) $("prevEpBtnT").onclick = goPrevEp;
+    if ($("nextEpBtnT")) $("nextEpBtnT").onclick = goNextEp;
+
+    if ($("engTabTorrentio")) {
+      $("engTabTorrentio").onclick = () => {
+        if (!state.currentMedia) return;
+        if (window.EncoreTorrentio && window.EncoreTorrentio.isActive()) return;
+        startPlaybackWithPriority({ forceTorrentio: true });
+      };
+    }
+    if ($("engTabWeb")) {
+      $("engTabWeb").onclick = () => {
+        if (!state.currentMedia) return;
+        startPlaybackWithPriority({ forceWeb: true });
+      };
+    }
     $("closePlayerBtn").onclick = closePlayer;
     $("playerBackdrop").onclick = (e) => { if (e.target === $("playerBackdrop")) closePlayer(); };
 
@@ -863,13 +1387,28 @@
     };
 
     syncShieldUI(state.defaultMode, state.defaultRef);
+    if (window.EncoreShell && window.EncoreShell.getWorkspace() === "movies") {
+      state.homeLoaded = true;
+      loadHome();
+      if (window.EncoreTorrentio) window.EncoreTorrentio.checkHealth();
+    }
+  }
+
+  function ensureLoaded() {
+    if (state.homeLoaded) return;
+    state.homeLoaded = true;
     loadHome();
+    if (window.EncoreTorrentio) window.EncoreTorrentio.checkHealth();
   }
 
   window.EncoreMovies = {
+    ensureLoaded,
     closePlayer,
+    toggleCinemaFullscreen,
+    exitCinemaFullscreen,
     closeConfirm: () => closeConfirmPopup(true),
     populateSettings: () => {
+      if (window.EncoreTorrentio) window.EncoreTorrentio.populateSettings();
       $("defaultModeSelect").value = state.defaultMode;
       $("defaultRefSelect").value = state.defaultRef;
       $("askBeforeRelaxToggle").checked = state.askBeforeRelax;
@@ -878,6 +1417,7 @@
       renderSavedRules();
     },
     saveSettings: () => {
+      if (window.EncoreTorrentio) window.EncoreTorrentio.saveSettings();
       state.defaultMode = $("defaultModeSelect").value;
       state.defaultRef = $("defaultRefSelect").value;
       state.askBeforeRelax = $("askBeforeRelaxToggle").checked;
